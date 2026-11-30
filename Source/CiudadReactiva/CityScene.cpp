@@ -2,6 +2,7 @@
 
 #include "CityBuilding.h"
 #include "CityClock.h"
+#include "CityInstances.h"
 #include "CityPerson.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
@@ -15,11 +16,18 @@
 #include "Kismet/GameplayStatics.h"
 #include "PCGComponent.h"
 #include "PCGGraph.h"
+#include "PCGNode.h"
+#include "PCGStreetSurfaceSettings.h"
 #include "Math/RandomStream.h"
 
 namespace
 {
-	constexpr float SlabHeight = 10.f;
+
+	const FLinearColor HomeColors[] = {
+		FLinearColor(0.95f, 0.78f, 0.55f), FLinearColor(0.85f, 0.45f, 0.38f), FLinearColor(0.60f, 0.78f, 0.90f),
+		FLinearColor(0.70f, 0.88f, 0.62f), FLinearColor(0.95f, 0.90f, 0.55f), FLinearColor(0.88f, 0.68f, 0.82f),
+		FLinearColor(0.98f, 0.70f, 0.60f), FLinearColor(0.55f, 0.75f, 0.72f) };
+	const FLinearColor WorkColor(0.62f, 0.78f, 1.0f);
 
 	// Reparte un rectangulo en baldosas para que la textura se repita (el cubo solo tiene un UV 0-1 por cara).
 	void AddTiledSlab(UInstancedStaticMeshComponent* Target, const FVector2D& Center, const FVector2D& Size, float Bottom, float Height, float Tile)
@@ -159,7 +167,7 @@ FCityLayoutParams ACityScene::GetCityLayoutParams() const
 	P.MaxFootprint = MaxFootprint;
 	P.MinBuildingHeight = MinBuildingHeight;
 	P.MaxBuildingHeight = MaxBuildingHeight;
-	P.SurfaceHeight = (bUsePCGStreets && CityGraph) ? SidewalkHeight : SlabHeight;
+	P.SurfaceHeight = SidewalkHeight;
 	P.bUsePerlinNoise = bUsePerlinNoise;
 	P.BlockSizeNoiseScale = BlockSizeNoiseScale;
 	P.ParkNoiseScale = ParkNoiseScale;
@@ -172,26 +180,23 @@ FCityLayoutParams ACityScene::GetCityLayoutParams() const
 
 void ACityScene::SanitizeParams()
 {
-	BlocksX = FMath::Clamp(BlocksX, 1, 8);
-	BlocksY = FMath::Clamp(BlocksY, 1, 8);
-
-	StreetWidth = FMath::Max(StreetWidth, 200.f);
-	TargetLotSize = FMath::Max(TargetLotSize, 200.f);
-
-	MinBlockSize = FMath::Max(MinBlockSize, 200.f);
-	MaxBlockSize = FMath::Max(MaxBlockSize, MinBlockSize);
-
-	MinFootprint = FMath::Clamp(MinFootprint, 0.2f, 0.9f);
-	MaxFootprint = FMath::Clamp(MaxFootprint, MinFootprint, 0.9f);
-
-	MinBuildingHeight = FMath::Max(MinBuildingHeight, 100.f);
-	MaxBuildingHeight = FMath::Max(MaxBuildingHeight, MinBuildingHeight);
-
-	BlockSizeNoiseScale = FMath::Clamp(BlockSizeNoiseScale, 0.01f, 2.f);
-	ParkNoiseScale = FMath::Clamp(ParkNoiseScale, 0.01f, 1.f);
-	HeightNoiseScale = FMath::Clamp(HeightNoiseScale, 0.01f, 1.f);
-	ParkThreshold = FMath::Clamp(ParkThreshold, 0.f, 1.f);
-	ParkChance = FMath::Clamp(ParkChance, 0.f, 1.f);
+	// Mismos limites que el plugin (CityLimits): una sola fuente de verdad.
+	FCityLayoutParams P = FCityLayoutBuilder::Sanitize(GetCityLayoutParams());
+	BlocksX = P.BlocksX;
+	BlocksY = P.BlocksY;
+	StreetWidth = P.StreetWidth;
+	TargetLotSize = P.TargetLotSize;
+	MinBlockSize = P.MinBlockSize;
+	MaxBlockSize = P.MaxBlockSize;
+	MinFootprint = P.MinFootprint;
+	MaxFootprint = P.MaxFootprint;
+	MinBuildingHeight = P.MinBuildingHeight;
+	MaxBuildingHeight = P.MaxBuildingHeight;
+	BlockSizeNoiseScale = P.BlockSizeNoiseScale;
+	ParkNoiseScale = P.ParkNoiseScale;
+	HeightNoiseScale = P.HeightNoiseScale;
+	ParkThreshold = P.ParkThreshold;
+	ParkChance = P.ParkChance;
 }
 
 FName ACityScene::GetOwnTag() const
@@ -218,7 +223,7 @@ void ACityScene::RebuildGround()
 	RoadTiles->ClearInstances();
 
 	const float Tile = FMath::Max(GroundTileSize, 100.f);
-	AddTiledSlab(RoadTiles, FVector2D(0.f, 0.f), FVector2D(Layout.TotalSize.X, Layout.TotalSize.Y), -42.f, 50.f, Tile);
+	AddTiledSlab(RoadTiles, FVector2D(0.f, 0.f), FVector2D(Layout.TotalSize.X, Layout.TotalSize.Y), -50.f, 50.f, Tile); // la calzada acaba en z=0; las manzanas suben SidewalkHeight por encima = bordillo
 
 	const bool bPCGSurfaces = bUsePCGStreets && CityGraph != nullptr;
 
@@ -231,7 +236,7 @@ void ACityScene::RebuildGround()
 		}
 
 		UInstancedStaticMeshComponent* Target = Block.bPark ? ParkSlabs.Get() : BlockSlabs.Get();
-		AddTiledSlab(Target, FVector2D(Block.Center.X, Block.Center.Y), FVector2D(Block.Size.X, Block.Size.Y), 0.f, SlabHeight, Tile);
+		AddTiledSlab(Target, FVector2D(Block.Center.X, Block.Center.Y), FVector2D(Block.Size.X, Block.Size.Y), 0.f, SidewalkHeight, Tile);
 	}
 
 	ApplyColor(GroundMID, Ground.Get(), FLinearColor(0.02f, 0.02f, 0.02f));
@@ -260,42 +265,37 @@ void ACityScene::RebuildGround()
 		ApplyColor(ParkMID, ParkSlabs.Get(), FLinearColor(0.05f, 0.35f, 0.07f));
 	}
 
-	RebuildTrees();
 }
 
-void ACityScene::RebuildTrees()
+void ACityScene::BuildTrees(const FTransform& SceneTransform)
 {
-	for (UInstancedStaticMeshComponent* Comp : TreeComponents)
-	{
-		if (Comp)
-		{
-			Comp->DestroyComponent();
-		}
-	}
-	TreeComponents.Reset();
-
+	UWorld* World = GetWorld();
 	TArray<UStaticMesh*> Meshes;
 	for (UStaticMesh* M : TreeMeshes)
 	{
-		if (M)
-		{
-			Meshes.Add(M);
-		}
+		if (M) { Meshes.Add(M); }
 	}
-	if (Meshes.IsEmpty())
+	if (!World || Meshes.IsEmpty())
 	{
 		return;
 	}
 
-	for (UStaticMesh* M : Meshes)
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.ObjectFlags |= RF_Transient;
+
+	// Los arboles viven en su propio actor (no en la CityScene): ClearScene lo destruye con el resto.
+	ACityInstances* Trees = World->SpawnActor<ACityInstances>(ACityInstances::StaticClass(), SceneTransform, Params);
+	if (!Trees)
 	{
-		UInstancedStaticMeshComponent* Comp = NewObject<UInstancedStaticMeshComponent>(this, NAME_None, RF_Transient);
-		Comp->SetStaticMesh(M);
-		Comp->SetupAttachment(Root);
-		Comp->RegisterComponent();
-		Comp->SetRelativeTransform(FTransform::Identity);
-		TreeComponents.Add(Comp);
+		return;
 	}
+	Trees->Tags.Add(GetOwnTag());
+	Trees->SetCollisionEnabledForAll(false);
+#if WITH_EDITOR
+	Trees->SetFolderPath(TEXT("City/Arboles"));
+	Trees->SetActorLabel(TEXT("Arboles"));
+#endif
 
 	const float Spacing = FMath::Max(TreeSpacing, 100.f);
 	for (const FCityBlock& Block : Layout.Blocks)
@@ -317,16 +317,15 @@ void ACityScene::RebuildTrees()
 		const int32 Count = FMath::Clamp(FMath::RoundToInt((Block.Size.X * Block.Size.Y) / (Spacing * Spacing)), 1, 40);
 		for (int32 I = 0; I < Count; ++I)
 		{
-			const int32 MeshIndex = Rng.RandRange(0, TreeComponents.Num() - 1);
+			UStaticMesh* TreeMesh = Meshes[Rng.RandRange(0, Meshes.Num() - 1)];
 			const FVector Location(
 				Block.Center.X + Rng.FRandRange(-HalfX, HalfX),
 				Block.Center.Y + Rng.FRandRange(-HalfY, HalfY),
-				SlabHeight);
-			const UStaticMesh* TreeMesh = TreeComponents[MeshIndex]->GetStaticMesh();
-			const float MeshHeight = TreeMesh ? FMath::Max(TreeMesh->GetBounds().BoxExtent.Z * 2.f, 1.f) : 1000.f;
+				SidewalkHeight);
+			const float MeshHeight = FMath::Max(TreeMesh->GetBounds().BoxExtent.Z * 2.f, 1.f);
 			const float Scale = (FMath::Max(TreeHeight, 100.f) / MeshHeight) * Rng.FRandRange(0.8f, 1.2f);
-			TreeComponents[MeshIndex]->AddInstance(
-				FTransform(FRotator(0.f, Rng.FRandRange(0.f, 360.f), 0.f), Location, FVector(Scale)));
+			const FTransform Local(FRotator(0.f, Rng.FRandRange(0.f, 360.f), 0.f), Location, FVector(Scale));
+			Trees->AddMeshInstance(TreeMesh, Local * SceneTransform, FLinearColor::White, false);
 		}
 	}
 }
@@ -372,6 +371,21 @@ void ACityScene::RebuildStreets()
 	}
 
 	// El nodo City Layout lee los parametros de este actor (ICityLayoutSource) al ejecutarse.
+	// La altura de la acera la manda la CityScene: se copia al nodo Street Surfaces para que calles y edificios nunca se desajusten.
+	if (UPCGGraph* Graph = CityGraph->GetMutablePCGGraph())
+	{
+		for (UPCGNode* Node : Graph->GetNodes())
+		{
+			if (Node)
+			{
+				if (UPCGStreetSurfaceSettings* Surface = Cast<UPCGStreetSurfaceSettings>(Node->GetSettings()))
+				{
+					Surface->SidewalkHeight = SidewalkHeight;
+				}
+			}
+		}
+	}
+
 	PCG->SetGraph(CityGraph);
 	PCG->GenerateLocal(/*bForce=*/true);
 }
@@ -379,27 +393,13 @@ void ACityScene::RebuildStreets()
 void ACityScene::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
-	RebuildGround();
-}
 
-#if WITH_EDITOR
-void ACityScene::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-
-	// Mientras se arrastra un slider solo se actualiza el suelo (OnConstruction); al soltar se regeneran los edificios.
-	if (!bAutoRegenerateInEditor || PropertyChangedEvent.ChangeType == EPropertyChangeType::Interactive)
+	// Solo se construye el suelo la primera vez; despues la ciudad se actualiza unicamente al pulsar Generate.
+	if (!RoadTiles || RoadTiles->GetInstanceCount() == 0)
 	{
-		return;
-	}
-
-	const UWorld* World = GetWorld();
-	if (World && World->WorldType == EWorldType::Editor)
-	{
-		RegenerateLayout();
+		RebuildGround();
 	}
 }
-#endif
 
 void ACityScene::BeginPlay()
 {
@@ -458,6 +458,17 @@ void ACityScene::BuildLayout()
 		for (int32 I = 0; I < NumWork; ++I) { WorkLots.Add(Order[I]); }
 	}
 
+	// Un unico actor con un Instanced Static Mesh por cada pareja malla + color: los edificios iguales comparten ISM.
+	ACityInstances* BuildingInstances = World->SpawnActor<ACityInstances>(ACityInstances::StaticClass(), SceneTransform, Params);
+	if (BuildingInstances)
+	{
+		BuildingInstances->Tags.Add(GetOwnTag());
+#if WITH_EDITOR
+		BuildingInstances->SetFolderPath(TEXT("City/Edificios"));
+		BuildingInstances->SetActorLabel(TEXT("Edificios"));
+#endif
+	}
+
 	int32 LotIndex = 0;
 	for (const FCityLot& Lot : Layout.Lots)
 	{
@@ -472,21 +483,27 @@ void ACityScene::BuildLayout()
 		const FVector LotSize(Lot.Depth, Lot.Width, Lot.Height);
 		const bool bWork = IsWorkLot(LotIndex);
 		// Casas con color propio (pastel segun la parcela); los edificios de trabajo conservan su textura original.
-		static const FLinearColor HomeColors[] = {
-			FLinearColor(0.95f, 0.78f, 0.55f), FLinearColor(0.85f, 0.45f, 0.38f), FLinearColor(0.60f, 0.78f, 0.90f),
-			FLinearColor(0.70f, 0.88f, 0.62f), FLinearColor(0.95f, 0.90f, 0.55f), FLinearColor(0.88f, 0.68f, 0.82f),
-			FLinearColor(0.98f, 0.70f, 0.60f), FLinearColor(0.55f, 0.75f, 0.72f) };
 		FRandomStream ColorRng(static_cast<int32>(HashCombine(GetTypeHash(Seed), GetTypeHash(LotIndex * 31 + 5))));
-		const FLinearColor Tint = bWork ? FLinearColor::White : HomeColors[ColorRng.RandRange(0, UE_ARRAY_COUNT(HomeColors) - 1)];
-		Building->SetBuildingMesh(PickBuildingMesh(Lot, LotIndex, bWork), LotSize, BuildingMeshYawOffset, Tint, 1.0f);
+		const FLinearColor Tint = bWork ? WorkColor : HomeColors[ColorRng.RandRange(0, UE_ARRAY_COUNT(HomeColors) - 1)];
+		UStaticMesh* BuildingMesh = PickBuildingMesh(Lot, LotIndex, bWork);
+		const FCityMeshFit Fit = Building->SetBuildingMesh(BuildingMesh, LotSize, BuildingMeshYawOffset, 1.0f);
+		if (Fit.bValid && BuildingInstances)
+		{
+			const FTransform MeshLocal(Fit.Rot, Fit.Location, Fit.Scale);
+			BuildingInstances->AddMeshInstance(BuildingMesh, MeshLocal * Building->GetActorTransform(), Tint, true);
+		}
 		Building->SetBuildingType(bWork ? EBuildingType::Work : EBuildingType::Home);
 		++LotIndex;
 		Building->Tags.Add(GetOwnTag());
+		Building->Tags.Add(bWork ? FName(TEXT("Trabajo")) : FName(TEXT("Casa")));
 #if WITH_EDITOR
-		Building->SetFolderPath(TEXT("City"));
+		Building->SetFolderPath(bWork ? TEXT("City/Trabajos") : TEXT("City/Casas"));
+		Building->SetActorLabel(FString::Printf(TEXT("%s_%d"), bWork ? TEXT("Trabajo") : TEXT("Casa"), LotIndex));
 #endif
 		SpawnedBuildings.Add(Building);
 	}
+
+	BuildTrees(SceneTransform);
 }
 
 void ACityScene::GenerateLayoutInternal(bool bNewSeed)
@@ -525,16 +542,16 @@ void ACityScene::ApplyParamsAndRegenerate(
 {
 	BlocksX = InBlocksX;
 	BlocksY = InBlocksY;
-	StreetWidth = InStreetWidth * WidgetUnitScale;
-	MinBlockSize = InMinBlockSize * WidgetUnitScale;
-	MaxBlockSize = InMaxBlockSize * WidgetUnitScale;
-	TargetLotSize = InLotSize * WidgetUnitScale;
+	StreetWidth = InStreetWidth;
+	MinBlockSize = InMinBlockSize;
+	MaxBlockSize = InMaxBlockSize;
+	TargetLotSize = InLotSize;
 	BlockSizeNoiseScale = InBlockNoise;
 	ParkNoiseScale = InParkNoise;
 	ParkThreshold = InParkThreshold;
 	HeightNoiseScale = InHeightNoise;
 
-	RegenerateLayout();
+	// Solo guarda los parametros: la ciudad se regenera con el boton Generate (GenerateLayout / RegenerateLayout).
 }
 
 void ACityScene::StartScene()

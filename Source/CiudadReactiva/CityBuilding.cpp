@@ -4,6 +4,8 @@
 #include "CityBuilding.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "MaterialShared.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
@@ -103,6 +105,7 @@ namespace
 	void ApplyAssetMaterials(UStaticMeshComponent* Comp, UStaticMesh* InMesh, const FLinearColor& Tint)
 	{
 		UMaterialInterface* TintMaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_CityTint.M_CityTint"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (TintMaster) { TintMaster->CheckMaterialUsage(MATUSAGE_InstancedStaticMeshes); }
 		const bool bTint = TintMaster && !Tint.Equals(FLinearColor::White);
 
 		const FString MeshName = InMesh->GetName();
@@ -113,6 +116,7 @@ namespace
 			const bool bMissing = !Current || Current->GetName().Contains(TEXT("WorldGrid")) || Current->GetName().Contains(TEXT("DefaultMaterial"));
 			UMaterialInterface* Found = bMissing ? FindMaterialForSlot(MeshName, Slots[I].MaterialSlotName.ToString()) : nullptr;
 			UMaterialInterface* Source = Found ? Found : Current;
+			if (Source) { Source->CheckMaterialUsage(MATUSAGE_InstancedStaticMeshes); }
 
 			if (bTint && Source && !IsUntintedSlot(Slots[I].MaterialSlotName.ToString()))
 			{
@@ -139,7 +143,7 @@ namespace
 // Sets default values
 ACityBuilding::ACityBuilding()
 {
- 	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
+	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
 	PrimaryActorTick.bCanEverTick = false;
 
 	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
@@ -149,13 +153,13 @@ ACityBuilding::ACityBuilding()
 
 	Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
 	Mesh->SetupAttachment(Root);
-	if(CubeMesh.Succeeded())
+	if (CubeMesh.Succeeded())
 	{
 		Mesh->SetStaticMesh(CubeMesh.Object);
 	}
 
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> BuildingMaterial(TEXT("/Game/Materials/M_Building.M_Building"));
-	if (BuildingMaterial.Succeeded()) 
+	if (BuildingMaterial.Succeeded())
 	{
 		Mesh->SetMaterial(0, BuildingMaterial.Object);
 	}
@@ -200,31 +204,36 @@ void ACityBuilding::SetSize(const FVector& NewSize)
 	Entrance->SetRelativeLocation(FVector(NewSize.X * 0.5f + 100.f, 0.f, 0.f));
 }
 
-void ACityBuilding::SetBuildingMesh(UStaticMesh* InMesh, const FVector& TargetSize, float YawOffset, const FLinearColor& Tint, float MaxUniformScale)
+void ACityBuilding::ApplyMaterials(UStaticMeshComponent* Comp, UStaticMesh* InMesh, const FLinearColor& Tint)
 {
+	if (Comp && InMesh)
+	{
+		ApplyAssetMaterials(Comp, InMesh, Tint);
+	}
+}
+
+FCityMeshFit ACityBuilding::ComputeMeshFit(UStaticMesh* InMesh, const FVector& TargetSize, float YawOffset, float MaxUniformScale)
+{
+	FCityMeshFit Fit;
 	if (!InMesh)
 	{
-		bUsesAssetMesh = false;
-		SetSize(TargetSize);
-		return;
+		return Fit;
 	}
 
 	const FBoxSphereBounds Bounds = InMesh->GetBounds();
 	const FVector Ext = Bounds.BoxExtent;
 	if (Ext.X < KINDA_SMALL_NUMBER || Ext.Y < KINDA_SMALL_NUMBER || Ext.Z < KINDA_SMALL_NUMBER)
 	{
-		bUsesAssetMesh = false;
-		SetSize(TargetSize);
-		return;
+		return Fit;
 	}
 
 	// Escala uniforme que hace caber la huella en la parcela, probando la malla girada 0 y 90 grados.
 	auto FitScale = [&](bool bSwap)
-	{
-		const float EX = bSwap ? Ext.Y : Ext.X;
-		const float EY = bSwap ? Ext.X : Ext.Y;
-		return FMath::Min(TargetSize.X / (2.f * EX), TargetSize.Y / (2.f * EY));
-	};
+		{
+			const float EX = bSwap ? Ext.Y : Ext.X;
+			const float EY = bSwap ? Ext.X : Ext.Y;
+			return FMath::Min(TargetSize.X / (2.f * EX), TargetSize.Y / (2.f * EY));
+		};
 	const float Scale0 = FitScale(false);
 	const float Scale90 = FitScale(true);
 	const bool bSwap = Scale90 > Scale0;
@@ -234,27 +243,42 @@ void ACityBuilding::SetBuildingMesh(UStaticMesh* InMesh, const FVector& TargetSi
 	// Escala uniforme (sin deformar la fachada): cabe en la huella y no pasa mucho de la altura de la parcela.
 	const float ZLimit = (TargetSize.Z * 1.3f) / (2.f * Ext.Z);
 	const float Uniform = FMath::Min(FMath::Min(XYScale, ZLimit), MaxUniformScale);
-	const FVector Scale3(Uniform, Uniform, Uniform);
 
-	bUsesAssetMesh = true;
-	Mesh->SetStaticMesh(InMesh);
-	ApplyAssetMaterials(Mesh, InMesh, Tint);
-
-	const FRotator Rot(0.f, Yaw, 0.f);
+	Fit.Scale = FVector(Uniform);
+	Fit.Rot = FRotator(0.f, Yaw, 0.f);
 	// Centro de la base de la malla en su espacio local -> al origen del actor.
 	const FVector BaseCenter(Bounds.Origin.X, Bounds.Origin.Y, Bounds.Origin.Z - Ext.Z);
-	Mesh->SetRelativeScale3D(Scale3);
-	Mesh->SetRelativeRotation(Rot);
-	Mesh->SetRelativeLocation(-Rot.RotateVector(BaseCenter * Scale3));
+	// Se hunde un poco la base en el suelo (equivale a subir el suelo) para que nunca quede flotando.
+	const float GroundEmbed = 40.f;
+	Fit.Location = -Fit.Rot.RotateVector(BaseCenter * Fit.Scale) - FVector(0.f, 0.f, GroundEmbed);
+	Fit.HalfDepth = (bSwap ? Ext.Y : Ext.X) * Uniform;
+	Fit.bValid = true;
+	return Fit;
+}
 
-	const float HalfDepth = (bSwap ? Ext.Y : Ext.X) * Uniform;
-	Entrance->SetRelativeLocation(FVector(HalfDepth + 100.f, 0.f, 0.f));
+FCityMeshFit ACityBuilding::SetBuildingMesh(UStaticMesh* InMesh, const FVector& TargetSize, float YawOffset, float MaxUniformScale)
+{
+	const FCityMeshFit Fit = ComputeMeshFit(InMesh, TargetSize, YawOffset, MaxUniformScale);
+	if (!Fit.bValid)
+	{
+		bUsesAssetMesh = false;
+		SetSize(TargetSize);
+		return Fit;
+	}
+
+	// La malla la dibuja el ISM compartido de la CityScene; este componente se queda sin dibujar y sin colision.
+	bUsesAssetMesh = true;
+	Mesh->SetVisibility(false);
+	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+	Entrance->SetRelativeLocation(FVector(Fit.HalfDepth + 100.f, 0.f, 0.f));
+	return Fit;
 }
 
 void ACityBuilding::BeginPlay()
 {
 	Super::BeginPlay();
-	
+
 }
 
 // Called every frame
@@ -262,5 +286,4 @@ void ACityBuilding::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-}
-
+}

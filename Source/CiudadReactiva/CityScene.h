@@ -6,6 +6,7 @@
 #include "CityScene.generated.h"
 
 class ACityBuilding;
+class ACityInstances;
 class ACityPerson;
 class ACityClock;
 class USceneComponent;
@@ -30,10 +31,6 @@ public:
 	/** ICityLayoutSource: el nodo PCG "City Layout" lee los parametros de aqui, asi grafo y edificios siempre coinciden. */
 	virtual FCityLayoutParams GetCityLayoutParams() const override;
 
-#if WITH_EDITOR
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif
-
 	UFUNCTION(BlueprintCallable, Category = "Scene")
 	void StartScene();
 
@@ -50,7 +47,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "City|Tool")
 	void RegenerateLayout();
 
-	/** Aplica todos los parametros del widget de una vez y regenera con la seed actual. */
+	/** Guarda todos los parametros del widget de una vez. NO regenera: usa el boton Generate (GenerateLayout). */
 	UFUNCTION(BlueprintCallable, Category = "City|Tool")
 	void ApplyParamsAndRegenerate(
 		int32 InBlocksX, int32 InBlocksY,
@@ -61,10 +58,6 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "City|Tool")
 	int32 GetNumBuildings() const { return SpawnedBuildings.Num(); }
-
-	/** En el editor: al cambiar una propiedad en el panel de detalles, regenera tambien los edificios. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Tool")
-	bool bAutoRegenerateInEditor = true;
 
 	/** Grafo PCG que genera calles y aceras (nodos City Layout + Street Surfaces del plugin EnekoMartinTools). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Tool")
@@ -120,10 +113,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets", meta = (ClampMin = "0.05"))
 	float TreeScale = 0.35f;
 
-	/** Multiplicador de las medidas (calle, bloques, parcela) que llegan desde el widget: los assets de CARLA son grandes. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "0.1"))
-	float WidgetUnitScale = 3.0f;
-
 	/** Altura aproximada de los arboles en cm (cada malla se escala a esta altura, con algo de variacion). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets", meta = (ClampMin = "100"))
 	float TreeHeight = 450.0f;
@@ -152,26 +141,26 @@ public:
 	// ---- Layout: cuantas manzanas, calles y tamaños ----
 
 	/** Altura de la acera. Debe coincidir con SidewalkHeight del nodo Street Surfaces en el grafo. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "0"))
-	float SidewalkHeight = 15.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "0", ClampMax = "200"))
+	float SidewalkHeight = 50.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "1", ClampMax = "8"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "1", ClampMax = "20"))
 	int32 BlocksX = 6;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "1", ClampMax = "8"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "1", ClampMax = "20"))
 	int32 BlocksY = 6;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200", ClampMax = "1000"))
 	float StreetWidth = 900.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200"))
-	float MinBlockSize = 1800.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200", ClampMax = "1500"))
+	float MinBlockSize = 1200.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200"))
-	float MaxBlockSize = 5400.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "400", ClampMax = "3000"))
+	float MaxBlockSize = 2800.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200"))
-	float TargetLotSize = 1600.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "800", ClampMax = "1500"))
+	float TargetLotSize = 1400.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "0", ClampMax = "1"))
 	float ParkChance = 0.0f;
@@ -182,10 +171,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "0.2", ClampMax = "0.9"))
 	float MaxFootprint = 0.75f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "100"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "100", ClampMax = "10000"))
 	float MinBuildingHeight = 900.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "100"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "100", ClampMax = "10000"))
 	float MaxBuildingHeight = 3000.0f;
 
 	// ---- Perlin ----
@@ -202,7 +191,7 @@ public:
 	float ParkNoiseScale = 0.35f;
 
 	/** Cantidad de parques: 0 = ninguno, 1 = todas las manzanas. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "1"))
 	float ParkThreshold = 0.2f;
 
 	/** Variacion de altura (bajo = zonas grandes altas/bajas, alto = edificio a edificio). */
@@ -251,7 +240,7 @@ private:
 
 	void RebuildGround();
 	void RebuildStreets();
-	void RebuildTrees();
+	void BuildTrees(const FTransform& SceneTransform);
 	UStaticMesh* PickBuildingMesh(const FCityLot& Lot, int32 LotIndex, bool bWork) const;
 	bool IsWorkLot(int32 LotIndex) const;
 
@@ -264,9 +253,6 @@ private:
 
 	/** Layout compartido con el plugin; lo calcula RebuildGround. */
 	FCityLayout Layout;
-
-	UPROPERTY(Transient)
-	TArray<TObjectPtr<UInstancedStaticMeshComponent>> TreeComponents;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> GroundMID;
@@ -285,4 +271,4 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACityClock> Clock;
-};
+};

@@ -17,25 +17,33 @@ enum class EBuildingType : uint8
 	Work
 };
 
+struct FCityMeshFit
+{
+	FVector Scale = FVector::OneVector;
+	FRotator Rot = FRotator::ZeroRotator;
+	FVector Location = FVector::ZeroVector;
+	float HalfDepth = 0.f;
+	bool bValid = false;
+};
+
 UCLASS()
 class CIUDADREACTIVA_API ACityBuilding : public AActor
 {
 	GENERATED_BODY()
-	
-public:	
+
+public:
 	ACityBuilding();
+
+	static FCityMeshFit ComputeMeshFit(UStaticMesh* InMesh, const FVector& TargetSize, float YawOffset, float MaxUniformScale);
+
+	static void ApplyMaterials(UStaticMeshComponent* Comp, UStaticMesh* InMesh, const FLinearColor& Tint);
 
 	void SetBuildingType(EBuildingType NewType);
 
 	void SetSize(const FVector& NewSize);
 
-	/**
-	 * Usa una malla de los assets en vez del cubo. La malla se escala para caber en TargetSize (huella X/Y y altura),
-	 * se apoya en el suelo y se gira 0 o 90 grados (mas YawOffset) segun lo que mejor encaje en la parcela.
-	 * Si InMesh es null cae al cubo con SetSize.
-	 */
-	void SetBuildingMesh(UStaticMesh* InMesh, const FVector& TargetSize, float YawOffset = 0.f,
-		const FLinearColor& Tint = FLinearColor::White, float MaxUniformScale = 1.f);
+
+	FCityMeshFit SetBuildingMesh(UStaticMesh* InMesh, const FVector& TargetSize, float YawOffset = 0.f, float MaxUniformScale = 1.f);
 	EBuildingType GetBuildingType() const { return BuildingType; }
 
 	FVector GetEntranceLocation() const;
@@ -58,10 +66,9 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Building")
 	bool bShowLabel = false;
 
-	/** True cuando el edificio usa una malla de los assets (entonces no se tiñe de azul/verde). */
 	bool bUsesAssetMesh = false;
 
-public:	
+public:
 	// Called every frame
 	virtual void Tick(float DeltaTime) override;
 
