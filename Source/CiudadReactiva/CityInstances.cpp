@@ -48,4 +48,4 @@ void ACityInstances::SetCollisionEnabledForAll(bool bEnabled)
 			Pair.Value->SetCollisionEnabled(bEnabled ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 		}
 	}
-}
+}

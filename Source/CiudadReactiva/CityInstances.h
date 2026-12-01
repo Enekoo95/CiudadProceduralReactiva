@@ -35,4 +35,4 @@ private:
 	TMap<FString, TObjectPtr<UInstancedStaticMeshComponent>> Groups;
 
 	bool bCollision = true;
-};
+};

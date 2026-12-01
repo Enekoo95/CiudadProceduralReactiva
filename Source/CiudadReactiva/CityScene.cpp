@@ -17,6 +17,7 @@
 #include "PCGComponent.h"
 #include "PCGGraph.h"
 #include "PCGNode.h"
+#include "PCGPoissonDisk.h"
 #include "PCGStreetSurfaceSettings.h"
 #include "Math/RandomStream.h"
 
@@ -229,14 +230,13 @@ void ACityScene::RebuildGround()
 
 	for (const FCityBlock& Block : Layout.Blocks)
 	{
-		// Con PCG las aceras de las manzanas edificables las genera el grafo; los parques siguen siendo losas.
-		if (!Block.bPark && bPCGSurfaces)
-		{
-			continue;
-		}
-
+		// La acera siempre existe como losa. Con PCG, el grafo dibuja la suya encima: la losa queda 2 cm mas baja y mas estrecha
+		// para quedar oculta debajo (sin parpadeo) y para que, si el grafo no genera aceras, se siga viendo la acera.
+		const float Inset = bPCGSurfaces ? 4.f : 0.f;
+		const float Lower = bPCGSurfaces ? 2.f : 0.f;
 		UInstancedStaticMeshComponent* Target = Block.bPark ? ParkSlabs.Get() : BlockSlabs.Get();
-		AddTiledSlab(Target, FVector2D(Block.Center.X, Block.Center.Y), FVector2D(Block.Size.X, Block.Size.Y), 0.f, SidewalkHeight, Tile);
+		AddTiledSlab(Target, FVector2D(Block.Center.X, Block.Center.Y),
+			FVector2D(FMath::Max(Block.Size.X - Inset, 1.f), FMath::Max(Block.Size.Y - Inset, 1.f)), 0.f, SidewalkHeight - Lower, Tile);
 	}
 
 	ApplyColor(GroundMID, Ground.Get(), FLinearColor(0.02f, 0.02f, 0.02f));
@@ -314,14 +314,15 @@ void ACityScene::BuildTrees(const FTransform& SceneTransform)
 			continue;
 		}
 
-		const int32 Count = FMath::Clamp(FMath::RoundToInt((Block.Size.X * Block.Size.Y) / (Spacing * Spacing)), 1, 40);
-		for (int32 I = 0; I < Count; ++I)
+		// Posiciones con Poisson Disk (el mismo muestreo que el nodo PCG "Poisson Disk Sampler" del plugin): separacion minima TreeSpacing.
+		const FBox2D Area(FVector2D(Block.Center.X - HalfX, Block.Center.Y - HalfY), FVector2D(Block.Center.X + HalfX, Block.Center.Y + HalfY));
+		TArray<FVector2D> Points;
+		PoissonDisk::Sample2D(Area, Spacing, 30, static_cast<int32>(HashCombine(GetTypeHash(Seed), GetTypeHash(Block.X * 100 + Block.Y))), Points);
+
+		for (const FVector2D& Point : Points)
 		{
 			UStaticMesh* TreeMesh = Meshes[Rng.RandRange(0, Meshes.Num() - 1)];
-			const FVector Location(
-				Block.Center.X + Rng.FRandRange(-HalfX, HalfX),
-				Block.Center.Y + Rng.FRandRange(-HalfY, HalfY),
-				SidewalkHeight);
+			const FVector Location(Point.X, Point.Y, SidewalkHeight);
 			const float MeshHeight = FMath::Max(TreeMesh->GetBounds().BoxExtent.Z * 2.f, 1.f);
 			const float Scale = (FMath::Max(TreeHeight, 100.f) / MeshHeight) * Rng.FRandRange(0.8f, 1.2f);
 			const FTransform Local(FRotator(0.f, Rng.FRandRange(0.f, 360.f), 0.f), Location, FVector(Scale));
@@ -434,6 +435,13 @@ void ACityScene::BuildLayout()
 	if (!World || !BuildingClass)
 	{
 		return;
+	}
+
+	// Grafo PCG por defecto (plugin EnekoMartinTools). Se carga aqui, al pulsar Generate, y no en el constructor:
+	// cargarlo al construir la clase ejecuta codigo de PCG antes de que su modulo este listo.
+	if (!CityGraph)
+	{
+		CityGraph = LoadObject<UPCGGraphInterface>(nullptr, TEXT("/EnekoMartinTools/PCG_City.PCG_City"));
 	}
 
 	// Necesario aqui: desde el widget los parametros cambian sin pasar por OnConstruction.
