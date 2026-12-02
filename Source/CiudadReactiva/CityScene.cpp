@@ -20,6 +20,8 @@
 #include "PCGPoissonDisk.h"
 #include "PCGStreetSurfaceSettings.h"
 #include "Math/RandomStream.h"
+#include "Blueprint/UserWidget.h"
+#include "UObject/UObjectIterator.h"
 
 namespace
 {
@@ -37,14 +39,18 @@ namespace
 		const int32 NY = FMath::Max(1, FMath::RoundToInt(Size.Y / Tile));
 		const float TX = Size.X / NX;
 		const float TY = Size.Y / NY;
+		TArray<FTransform> Batch;
+		Batch.Reserve(NX * NY);
 		for (int32 IX = 0; IX < NX; ++IX)
 		{
 			for (int32 IY = 0; IY < NY; ++IY)
 			{
 				const FVector Loc(Center.X - Size.X * 0.5f + TX * (IX + 0.5f), Center.Y - Size.Y * 0.5f + TY * (IY + 0.5f), Bottom + Height * 0.5f);
-				Target->AddInstance(FTransform(FRotator::ZeroRotator, Loc, FVector(TX / 100.f, TY / 100.f, Height / 100.f)));
+				Batch.Add(FTransform(FRotator::ZeroRotator, Loc, FVector(TX / 100.f, TY / 100.f, Height / 100.f)));
 			}
 		}
+		// Una sola llamada: evita reconstruir el arbol del ISM por cada baldosa.
+		Target->AddInstances(Batch, /*bShouldReturnIndices=*/false);
 	}
 
 	void EnsureInstancedUsage(UMaterialInterface* M)
@@ -200,15 +206,77 @@ void ACityScene::SanitizeParams()
 	ParkChance = P.ParkChance;
 }
 
+void ACityScene::SnapToGround()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const float HalfX = Layout.TotalSize.X * 0.5f;
+	const float HalfY = Layout.TotalSize.Y * 0.5f;
+	const FVector Base = GetActorLocation();
+	const FVector2D Offsets[] = { FVector2D(0, 0), FVector2D(-HalfX, -HalfY), FVector2D(HalfX, -HalfY), FVector2D(-HalfX, HalfY), FVector2D(HalfX, HalfY) };
+
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(CitySnap), false, this);
+	// Ignora los actores de la propia ciudad (edificios, arboles) para no apoyarse sobre ellos.
+	TArray<AActor*> Own;
+	UGameplayStatics::GetAllActorsWithTag(World, GetOwnTag(), Own);
+	Query.AddIgnoredActors(Own);
+
+	bool bHit = false;
+	float BestZ = -TNumericLimits<float>::Max();
+	for (const FVector2D& O : Offsets)
+	{
+		FHitResult Hit;
+		const FVector From(Base.X + O.X, Base.Y + O.Y, Base.Z + 50000.f);
+		const FVector To(Base.X + O.X, Base.Y + O.Y, Base.Z - 50000.f);
+		if (World->LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, Query))
+		{
+			bHit = true;
+			BestZ = FMath::Max(BestZ, Hit.ImpactPoint.Z);
+		}
+	}
+	if (bHit)
+	{
+		// Se apoya en el punto mas alto bajo la ciudad: nunca queda enterrada.
+		SetActorLocation(FVector(Base.X, Base.Y, BestZ));
+	}
+}
+
 FName ACityScene::GetOwnTag() const
 {
 	return FName(*FString::Printf(TEXT("CityOf_%s"), *GetName()));
 }
 
+void ACityScene::ClearGround(bool bAlsoPCG)
+{
+	bGenerated = false;
+	if (Ground) { Ground->SetVisibility(false); Ground->SetCollisionEnabled(ECollisionEnabled::NoCollision); }
+	if (BlockSlabs) { BlockSlabs->ClearInstances(); }
+	if (ParkSlabs) { ParkSlabs->ClearInstances(); }
+	if (RoadTiles) { RoadTiles->ClearInstances(); }
+	if (bAlsoPCG && PCG) { PCG->CleanupLocal(/*bRemoveComponents=*/true); }
+}
+
 void ACityScene::RebuildGround()
 {
+	bGenerated = true;
+	if (Ground) { Ground->SetVisibility(true); Ground->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics); }
 	SanitizeParams();
 	Layout = FCityLayoutBuilder::Build(GetCityLayoutParams());
+
+	// Zona: si la ciudad no cabe, se quitan bloques hasta que quepa.
+	if (bFitToZone)
+	{
+		for (int32 Guard = 0; Guard < 100 && (Layout.TotalSize.X > ZoneSize.X || Layout.TotalSize.Y > ZoneSize.Y); ++Guard)
+		{
+			if (Layout.TotalSize.X > ZoneSize.X && BlocksX > 1) { --BlocksX; }
+			else if (Layout.TotalSize.Y > ZoneSize.Y && BlocksY > 1) { --BlocksY; }
+			else { break; }
+			Layout = FCityLayoutBuilder::Build(GetCityLayoutParams());
+		}
+	}
 
 	SetActorScale3D(FVector::OneVector);
 
@@ -216,6 +284,10 @@ void ACityScene::RebuildGround()
 	Ground->SetRelativeScale3D(FVector(Layout.TotalSize.X / 100.f, Layout.TotalSize.Y / 100.f, 1.0f));
 	Ground->SetRelativeLocation(FVector(0.f, 0.f, -52.f));
 
+	// Las losas son miles de instancias: fuera del navmesh (el cubo Ground ya da la superficie transitable).
+	BlockSlabs->SetCanEverAffectNavigation(false);
+	ParkSlabs->SetCanEverAffectNavigation(false);
+	RoadTiles->SetCanEverAffectNavigation(false);
 	BlockSlabs->SetRelativeScale3D(FVector::OneVector);
 	ParkSlabs->SetRelativeScale3D(FVector::OneVector);
 	RoadTiles->SetRelativeScale3D(FVector::OneVector);
@@ -223,7 +295,9 @@ void ACityScene::RebuildGround()
 	ParkSlabs->ClearInstances();
 	RoadTiles->ClearInstances();
 
-	const float Tile = FMath::Max(GroundTileSize, 100.f);
+	// Con ciudades enormes las baldosas se agrandan para no pasar de MaxGroundTiles (si no, el editor se queda sin memoria).
+	const float MinTileForBudget = FMath::Sqrt((Layout.TotalSize.X * Layout.TotalSize.Y) / FMath::Max(MaxGroundTiles, 1000));
+	const float Tile = FMath::Max3(GroundTileSize, 100.f, MinTileForBudget);
 	AddTiledSlab(RoadTiles, FVector2D(0.f, 0.f), FVector2D(Layout.TotalSize.X, Layout.TotalSize.Y), -50.f, 50.f, Tile); // la calzada acaba en z=0; las manzanas suben SidewalkHeight por encima = bordillo
 
 	const bool bPCGSurfaces = bUsePCGStreets && CityGraph != nullptr;
@@ -395,10 +469,11 @@ void ACityScene::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
 
-	// Solo se construye el suelo la primera vez; despues la ciudad se actualiza unicamente al pulsar Generate.
-	if (!RoadTiles || RoadTiles->GetInstanceCount() == 0)
+	// Nada se genera aqui: el actor nace vacio y el suelo, calles y aceras aparecen solo al pulsar Generate.
+	// Si se arrastra el actor sin haber generado, se limpia lo que pudiera haber guardado en el nivel.
+	if (!bGenerated)
 	{
-		RebuildGround();
+		ClearGround(false);
 	}
 }
 
@@ -427,6 +502,7 @@ void ACityScene::ClearScene()
 	SpawnedPeople.Empty();
 	SpawnedBuildings.Empty();
 	Clock = nullptr;
+	ClearGround(); // Clear deja el actor vacio, como al principio.
 }
 
 void ACityScene::BuildLayout()
@@ -446,6 +522,10 @@ void ACityScene::BuildLayout()
 
 	// Necesario aqui: desde el widget los parametros cambian sin pasar por OnConstruction.
 	RebuildGround();
+	if (bSnapToGround)
+	{
+		SnapToGround();
+	}
 	RebuildStreets();
 
 	FActorSpawnParameters Params;
@@ -477,36 +557,55 @@ void ACityScene::BuildLayout()
 #endif
 	}
 
+	// Solo hay actor ACityBuilding en un subconjunto repartido por toda la ciudad (los que usan los ciudadanos):
+	// miles de actores con componentes y etiquetas eran lo que colgaba el editor con ciudades grandes.
+	// El resto de edificios se dibujan unicamente como instancias del ISM compartido.
+	const int32 NumLots = Layout.Lots.Num();
+	const int32 Stride = FMath::Max(1, FMath::CeilToInt(static_cast<float>(NumLots) / FMath::Max(MaxBuildingActors, 2)));
+
 	int32 LotIndex = 0;
 	for (const FCityLot& Lot : Layout.Lots)
 	{
-		const FTransform LocalTransform(FRotator(0.f, Lot.Yaw, 0.f), Lot.Location, FVector::OneVector);
+		const int32 ThisIndex = LotIndex++;
+		const bool bWork = IsWorkLot(ThisIndex);
+		// Casas con color propio (pastel segun la parcela); los edificios de trabajo conservan su textura original.
+		FRandomStream ColorRng(static_cast<int32>(HashCombine(GetTypeHash(Seed), GetTypeHash(ThisIndex * 31 + 5))));
+		const FLinearColor Tint = bWork ? WorkColor : HomeColors[ColorRng.RandRange(0, UE_ARRAY_COUNT(HomeColors) - 1)];
+		UStaticMesh* BuildingMesh = PickBuildingMesh(Lot, ThisIndex, bWork);
 
-		ACityBuilding* Building = World->SpawnActor<ACityBuilding>(BuildingClass, LocalTransform * SceneTransform, Params);
+		const FTransform LocalTransform(FRotator(0.f, Lot.Yaw, 0.f), Lot.Location, FVector::OneVector);
+		const FTransform LotWorld = LocalTransform * SceneTransform;
+		const FVector LotSize(Lot.Depth, Lot.Width, Lot.Height);
+		const FCityMeshFit Fit = ACityBuilding::ComputeMeshFit(BuildingMesh, LotSize, BuildingMeshYawOffset, 1.0f);
+
+		// Actor solo si toca por el reparto, o si no hay malla valida (entonces el cubo del actor es lo unico que se ve).
+		const bool bNeedActor = (ThisIndex % Stride == 0) || !Fit.bValid;
+		if (!bNeedActor)
+		{
+			if (BuildingInstances)
+			{
+				BuildingInstances->AddMeshInstance(BuildingMesh, FTransform(Fit.Rot, Fit.Location, Fit.Scale) * LotWorld, Tint, true);
+			}
+			continue;
+		}
+
+		ACityBuilding* Building = World->SpawnActor<ACityBuilding>(BuildingClass, LotWorld, Params);
 		if (!Building)
 		{
 			continue;
 		}
 
-		const FVector LotSize(Lot.Depth, Lot.Width, Lot.Height);
-		const bool bWork = IsWorkLot(LotIndex);
-		// Casas con color propio (pastel segun la parcela); los edificios de trabajo conservan su textura original.
-		FRandomStream ColorRng(static_cast<int32>(HashCombine(GetTypeHash(Seed), GetTypeHash(LotIndex * 31 + 5))));
-		const FLinearColor Tint = bWork ? WorkColor : HomeColors[ColorRng.RandRange(0, UE_ARRAY_COUNT(HomeColors) - 1)];
-		UStaticMesh* BuildingMesh = PickBuildingMesh(Lot, LotIndex, bWork);
-		const FCityMeshFit Fit = Building->SetBuildingMesh(BuildingMesh, LotSize, BuildingMeshYawOffset, 1.0f);
-		if (Fit.bValid && BuildingInstances)
+		const FCityMeshFit ActorFit = Building->SetBuildingMesh(BuildingMesh, LotSize, BuildingMeshYawOffset, 1.0f);
+		if (ActorFit.bValid && BuildingInstances)
 		{
-			const FTransform MeshLocal(Fit.Rot, Fit.Location, Fit.Scale);
-			BuildingInstances->AddMeshInstance(BuildingMesh, MeshLocal * Building->GetActorTransform(), Tint, true);
+			BuildingInstances->AddMeshInstance(BuildingMesh, FTransform(ActorFit.Rot, ActorFit.Location, ActorFit.Scale) * Building->GetActorTransform(), Tint, true);
 		}
 		Building->SetBuildingType(bWork ? EBuildingType::Work : EBuildingType::Home);
-		++LotIndex;
 		Building->Tags.Add(GetOwnTag());
 		Building->Tags.Add(bWork ? FName(TEXT("Trabajo")) : FName(TEXT("Casa")));
 #if WITH_EDITOR
+		// Sin SetActorLabel: en el editor comprueba nombres unicos contra todos los actores (O(n^2)).
 		Building->SetFolderPath(bWork ? TEXT("City/Trabajos") : TEXT("City/Casas"));
-		Building->SetActorLabel(FString::Printf(TEXT("%s_%d"), bWork ? TEXT("Trabajo") : TEXT("Casa"), LotIndex));
 #endif
 		SpawnedBuildings.Add(Building);
 	}
@@ -531,13 +630,38 @@ void ACityScene::GenerateLayoutInternal(bool bNewSeed)
 
 }
 
+void ACityScene::SyncFromOpenToolWidget()
+{
+#if WITH_EDITOR
+	// Al generar se leen SIEMPRE los valores que muestra el widget de la tool (no los que quedaron guardados en el actor).
+	for (TObjectIterator<UUserWidget> It; It; ++It)
+	{
+		UUserWidget* W = *It;
+		if (!W || W->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject | RF_BeingRegenerated))
+		{
+			continue;
+		}
+		const FString ClassName = W->GetClass()->GetName();
+		if (ClassName == TEXT("EUW_CityGenerator_C"))
+		{
+			SyncFromWidget(W);
+			UE_LOG(LogTemp, Display, TEXT("CityScene: parametros leidos del widget (%d x %d bloques, calle %.0f, lote %.0f, bloque %.0f-%.0f)."),
+				BlocksX, BlocksY, StreetWidth, TargetLotSize, MinBlockSize, MaxBlockSize);
+			return;
+		}
+	}
+#endif
+}
+
 void ACityScene::GenerateLayout()
 {
+	SyncFromOpenToolWidget();
 	GenerateLayoutInternal(true);
 }
 
 void ACityScene::RegenerateLayout()
 {
+	SyncFromOpenToolWidget();
 	GenerateLayoutInternal(false);
 }
 
@@ -560,6 +684,43 @@ void ACityScene::ApplyParamsAndRegenerate(
 	HeightNoiseScale = InHeightNoise;
 
 	// Solo guarda los parametros: la ciudad se regenera con el boton Generate (GenerateLayout / RegenerateLayout).
+}
+
+void ACityScene::SyncFromWidget(UUserWidget* Widget)
+{
+	if (!Widget)
+	{
+		return;
+	}
+
+	// Se lee por nombre y por reflexion (GetValue) para no depender de la clase exacta del spinbox del editor.
+	auto ReadValue = [Widget](const TCHAR* Name, float& Out) -> bool
+	{
+		UWidget* W = Widget->GetWidgetFromName(FName(Name));
+		UFunction* Fn = W ? W->FindFunction(TEXT("GetValue")) : nullptr;
+		if (!Fn)
+		{
+			return false;
+		}
+		struct { float ReturnValue = 0.f; } Params;
+		W->ProcessEvent(Fn, &Params);
+		Out = Params.ReturnValue;
+		return true;
+	};
+
+	float V = 0.f;
+	if (ReadValue(TEXT("BlocksBoxX"), V)) { BlocksX = FMath::RoundToInt(V); }
+	if (ReadValue(TEXT("BlockBoxY"), V)) { BlocksY = FMath::RoundToInt(V); }
+	if (ReadValue(TEXT("StreetWidthSpinBox"), V)) { StreetWidth = V; }
+	if (ReadValue(TEXT("LotSizeSpinBox"), V)) { TargetLotSize = V; }
+	if (ReadValue(TEXT("BuildingBlocksSizeMinSpinBox"), V)) { MinBlockSize = V; }
+	if (ReadValue(TEXT("BuildingBlocksSizeMaxSpinBox"), V)) { MaxBlockSize = V; }
+	if (ReadValue(TEXT("BlockNoiseSpinBox"), V)) { BlockSizeNoiseScale = V; }
+	if (ReadValue(TEXT("ParkNoiseSpinBox"), V)) { ParkNoiseScale = V; }
+	if (ReadValue(TEXT("ParkThresholdSpinBox"), V)) { ParkThreshold = V; }
+	if (ReadValue(TEXT("HeightNoiseSpinBox"), V)) { HeightNoiseScale = V; }
+	if (ReadValue(TEXT("SeedSpinBox"), V)) { Seed = FMath::RoundToInt(V); }
+	SanitizeParams();
 }
 
 void ACityScene::StartScene()
@@ -630,4 +791,4 @@ void ACityScene::StartScene()
 		}
 	}
 
-}
+}

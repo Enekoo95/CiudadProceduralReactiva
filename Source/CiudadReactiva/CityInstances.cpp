@@ -28,6 +28,8 @@ void ACityInstances::AddMeshInstance(UStaticMesh* Mesh, const FTransform& WorldT
 		Comp->SetStaticMesh(Mesh);
 		Comp->SetupAttachment(Root);
 		Comp->RegisterComponent();
+		// Los edificios/arboles instanciados suman cientos de miles de triangulos: exportarlos al navmesh colgaba el editor con ciudades grandes.
+		Comp->SetCanEverAffectNavigation(false);
 		Comp->SetCollisionEnabled(bCollision ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 		if (bApplyMaterials)
 		{
@@ -48,4 +50,4 @@ void ACityInstances::SetCollisionEnabledForAll(bool bEnabled)
 			Pair.Value->SetCollisionEnabled(bEnabled ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 		}
 	}
-}
+}

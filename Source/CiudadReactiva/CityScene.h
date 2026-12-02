@@ -8,6 +8,7 @@
 class ACityBuilding;
 class ACityInstances;
 class ACityPerson;
+class UUserWidget;
 class ACityClock;
 class USceneComponent;
 class UStaticMeshComponent;
@@ -55,6 +56,11 @@ public:
 		float InMinBlockSize, float InMaxBlockSize,
 		float InLotSize,
 		float InBlockNoise, float InParkNoise, float InParkThreshold, float InHeightNoise);
+
+	/** Lee los valores ACTUALES de los spinboxes del widget (por nombre) y los copia a la escena. Llamalo justo antes de GenerateLayout:
+	 *  asi la ciudad usa siempre lo que muestra el widget, aunque no se haya tocado ningun spinbox. */
+	UFUNCTION(BlueprintCallable, Category = "City|Tool")
+	void SyncFromWidget(UUserWidget* Widget);
 
 	UFUNCTION(BlueprintPure, Category = "City|Tool")
 	int32 GetNumBuildings() const { return SpawnedBuildings.Num(); }
@@ -126,8 +132,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Scene")
 	bool bAutoStart = true;
 
+	/** Si esta activo, cada Generate usa una seed nueva y la ciudad cambia sola (el valor Seed del widget se ignora). Apagado: misma seed = al cambiar un parametro se ve su efecto. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Scene")
-	bool bRandomizeSeed = true;
+	bool bRandomizeSeed = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Scene")
 	int32 Seed = 12345;
@@ -140,26 +147,48 @@ public:
 
 	// ---- Layout: cuantas manzanas, calles y tamaños ----
 
+	// ---- Zona y entorno ----
+
+	/** Desactivado por defecto: la ciudad usa EXACTAMENTE los bloques que pides. Si se activa, se reducen los bloques X/Y hasta que quepa en ZoneSize. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Zone")
+	bool bFitToZone = false;
+
+	/** Tamaño de la zona (cm) donde cabe la ciudad. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Zone", meta = (ClampMin = "1000", EditCondition = "bFitToZone"))
+	FVector2D ZoneSize = FVector2D(40000.0, 40000.0);
+
+	/** Al generar, apoya la ciudad sobre el terreno/suelo que haya debajo (centro y esquinas) para adaptarse a cualquier nivel. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Zone")
+	bool bSnapToGround = true;
+
+	/** Maximo de actores ACityBuilding (los necesarios para ciudadanos). El resto de edificios solo son instancias, sin actor. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Performance", meta = (ClampMin = "2", ClampMax = "5000"))
+	int32 MaxBuildingActors = 300;
+
+	/** Maximo de baldosas de suelo (calles + aceras): si hace falta se agrandan las baldosas. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Performance", meta = (ClampMin = "1000", ClampMax = "200000"))
+	int32 MaxGroundTiles = 40000;
+
 	/** Altura de la acera. Debe coincidir con SidewalkHeight del nodo Street Surfaces en el grafo. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "0", ClampMax = "200"))
 	float SidewalkHeight = 50.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "1", ClampMax = "20"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "1", ClampMax = "40"))
 	int32 BlocksX = 6;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "1", ClampMax = "20"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "1", ClampMax = "40"))
 	int32 BlocksY = 6;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200", ClampMax = "1000"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200", ClampMax = "2000"))
 	float StreetWidth = 900.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200", ClampMax = "1500"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200", ClampMax = "3000"))
 	float MinBlockSize = 1200.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "400", ClampMax = "3000"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "400", ClampMax = "6000"))
 	float MaxBlockSize = 2800.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "800", ClampMax = "1500"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "800", ClampMax = "3000"))
 	float TargetLotSize = 1400.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "0", ClampMax = "1"))
@@ -171,10 +200,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "0.2", ClampMax = "0.9"))
 	float MaxFootprint = 0.75f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "100", ClampMax = "10000"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "100", ClampMax = "20000"))
 	float MinBuildingHeight = 900.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "100", ClampMax = "10000"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "100", ClampMax = "20000"))
 	float MaxBuildingHeight = 3000.0f;
 
 	// ---- Perlin ----
@@ -183,19 +212,19 @@ public:
 	bool bUsePerlinNoise = true;
 
 	/** Lo bruscamente que cambia el tamaño de una manzana a la siguiente (bajo = gradual, alto = caotico). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "2"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "4"))
 	float BlockSizeNoiseScale = 0.6f;
 
 	/** Agrupacion de los parques (bajo = zonas grandes de parque, alto = repartidos). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "2"))
 	float ParkNoiseScale = 0.35f;
 
 	/** Cantidad de parques: 0 = ninguno, 1 = todas las manzanas. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "2"))
 	float ParkThreshold = 0.2f;
 
 	/** Variacion de altura (bajo = zonas grandes altas/bajas, alto = edificio a edificio). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "2"))
 	float HeightNoiseScale = 0.2f;
 
 	// ---- Gente y reloj ----
@@ -237,6 +266,13 @@ protected:
 
 private:
 	void SanitizeParams();
+	void SnapToGround();
+	void SyncFromOpenToolWidget();
+	void ClearGround(bool bAlsoPCG = true);
+
+	// Verdadero solo despues de pulsar Generate: antes de eso el actor esta vacio (sin suelo, calles ni aceras).
+	UPROPERTY(Transient)
+	bool bGenerated = false;
 
 	void RebuildGround();
 	void RebuildStreets();
@@ -271,4 +307,4 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACityClock> Clock;
-};
+};
