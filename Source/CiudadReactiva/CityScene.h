@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "CityLayout.h"
+#include "CitySidewalk.h"
 #include "CityScene.generated.h"
 
 class ACityBuilding;
@@ -10,6 +11,8 @@ class ACityInstances;
 class ACityPerson;
 class UUserWidget;
 class ACityClock;
+class ACityCrossings;
+class ACityBenches;
 class USceneComponent;
 class UStaticMeshComponent;
 class UInstancedStaticMeshComponent;
@@ -114,6 +117,18 @@ public:
 	/** Distancia aproximada entre arboles (cm). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets", meta = (ClampMin = "100"))
 	float TreeSpacing = 500.0f;
+
+	/** Pone bancos en el borde de los parques. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets")
+	bool bSpawnBenches = true;
+
+	/** Distancia aproximada entre bancos a lo largo de cada lado del parque (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets", meta = (EditCondition = "bSpawnBenches", ClampMin = "300"))
+	float BenchSpacing = 1400.0f;
+
+	/** Distancia del banco al borde del parque (cm). Mas que SidewalkWalkInset para no estorbar a los peatones. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets", meta = (EditCondition = "bSpawnBenches", ClampMin = "60"))
+	float BenchEdgeOffset = 150.0f;
 
 	/** Escala de los arboles (los de CARLA miden ~10 m; esta ciudad es pequena). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets", meta = (ClampMin = "0.05"))
@@ -235,6 +250,22 @@ public:
 	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "0"))
 	int32 MaxCitizens = 8;
 
+	/** Cada casa elige su trabajo al azar entre los N edificios de trabajo mas cercanos (asi nadie cruza una ciudad enorme). */
+	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "1", ClampMax = "50"))
+	int32 NearestWorkChoices = 4;
+
+	/** Distancia (cm) desde el borde de la manzana a la linea por la que caminan los ciudadanos. */
+	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "20", ClampMax = "300"))
+	float SidewalkWalkInset = 60.0f;
+
+	/** Altura (cm sobre la calzada, z=0) de las marcas de pasos de cebra y lineas de parada. Subela si no se ven (la calle PCG puede quedar por encima). */
+	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "1", ClampMax = "100"))
+	float CrosswalkHeight = 12.0f;
+
+	/** Coste (cm equivalentes) de cruzar una calle: mas alto = mas rodeos para cruzar lo menos posible. */
+	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "0", ClampMax = "20000"))
+	float StreetCrossingCost = 1500.0f;
+
 	UPROPERTY(EditAnywhere, Category = "Clock", meta = (ClampMin = "1"))
 	float DayDuration = 240.0f;
 
@@ -274,9 +305,20 @@ private:
 	UPROPERTY(Transient)
 	bool bGenerated = false;
 
+	/** Indice de parcela (en Layout.Lots) de cada edificio con actor. */
+	UPROPERTY(Transient)
+	TMap<TObjectPtr<ACityBuilding>, int32> BuildingToLot;
+
 	void RebuildGround();
 	void RebuildStreets();
 	void BuildTrees(const FTransform& SceneTransform);
+	void BuildBenches(const FTransform& SceneTransform);
+
+	/** Posiciones locales de los bancos; BuildTrees no planta arboles cerca. */
+	TArray<FVector2D> BenchSpots;
+
+	/** Bancos y postes de semaforo: BuildTrees no planta arboles cerca. */
+	TArray<FVector2D> TreeAvoidSpots;
 	UStaticMesh* PickBuildingMesh(const FCityLot& Lot, int32 LotIndex, bool bWork) const;
 	bool IsWorkLot(int32 LotIndex) const;
 
@@ -307,4 +349,11 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACityClock> Clock;
+
+	/** Red de aceras (la crea BuildLayout, la usan las rutas de los ciudadanos). */
+	FCitySidewalkNetwork Sidewalks;
+
+	/** Cebras y semaforos. */
+	UPROPERTY(Transient)
+	TObjectPtr<ACityCrossings> Crossings;
 };

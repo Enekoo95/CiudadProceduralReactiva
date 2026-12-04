@@ -236,7 +236,9 @@ FCityMeshFit ACityBuilding::ComputeMeshFit(UStaticMesh* InMesh, const FVector& T
 		};
 	const float Scale0 = FitScale(false);
 	const float Scale90 = FitScale(true);
-	const bool bSwap = Scale90 > Scale0;
+	// Sin girar 90 grados: la fachada debe seguir mirando a la calle (y a donde espera la entrada / los ciudadanos).
+	const bool bSwap = false;
+	(void)Scale90;
 	const float XYScale = bSwap ? Scale90 : Scale0;
 	const float Yaw = YawOffset + (bSwap ? 90.f : 0.f);
 
@@ -286,4 +288,4 @@ void ACityBuilding::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-}
+}

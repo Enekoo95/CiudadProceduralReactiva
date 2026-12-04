@@ -1,7 +1,9 @@
 #include "CityScene.h"
 
+#include "CityBenches.h"
 #include "CityBuilding.h"
 #include "CityClock.h"
+#include "CityCrossings.h"
 #include "CityInstances.h"
 #include "CityPerson.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -18,6 +20,7 @@
 #include "PCGGraph.h"
 #include "PCGNode.h"
 #include "PCGPoissonDisk.h"
+#include "CitySidewalk.h"
 #include "PCGStreetSurfaceSettings.h"
 #include "Math/RandomStream.h"
 #include "Blueprint/UserWidget.h"
@@ -395,6 +398,12 @@ void ACityScene::BuildTrees(const FTransform& SceneTransform)
 
 		for (const FVector2D& Point : Points)
 		{
+			// Sin arboles encima de bancos ni semaforos (la copa tambien estorba).
+			const bool bNearBench = TreeAvoidSpots.ContainsByPredicate([&Point](const FVector2D& Spot) { return FVector2D::DistSquared(Spot, Point) < FMath::Square(250.f); });
+			if (bNearBench)
+			{
+				continue;
+			}
 			UStaticMesh* TreeMesh = Meshes[Rng.RandRange(0, Meshes.Num() - 1)];
 			const FVector Location(Point.X, Point.Y, SidewalkHeight);
 			const float MeshHeight = FMath::Max(TreeMesh->GetBounds().BoxExtent.Z * 2.f, 1.f);
@@ -403,6 +412,34 @@ void ACityScene::BuildTrees(const FTransform& SceneTransform)
 			Trees->AddMeshInstance(TreeMesh, Local * SceneTransform, FLinearColor::White, false);
 		}
 	}
+}
+
+void ACityScene::BuildBenches(const FTransform& SceneTransform)
+{
+	BenchSpots.Reset();
+	UWorld* World = GetWorld();
+	if (!World || !bSpawnBenches)
+	{
+		return;
+	}
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.ObjectFlags |= RF_Transient;
+
+	ACityBenches* Benches = World->SpawnActor<ACityBenches>(ACityBenches::StaticClass(), SceneTransform, Params);
+	if (!Benches)
+	{
+		return;
+	}
+	Benches->Tags.Add(GetOwnTag());
+#if WITH_EDITOR
+	Benches->SetFolderPath(TEXT("City/Bancos"));
+	Benches->SetActorLabel(TEXT("Bancos"));
+#endif
+	// Dejamos libres las esquinas: ahi estan los pasos de cebra y los semaforos.
+	Benches->Build(Layout, Seed, SidewalkHeight, BenchSpacing, BenchEdgeOffset, 500.f);
+	BenchSpots = Benches->GetSpots();
 }
 
 bool ACityScene::IsWorkLot(int32 LotIndex) const
@@ -501,7 +538,9 @@ void ACityScene::ClearScene()
 
 	SpawnedPeople.Empty();
 	SpawnedBuildings.Empty();
+	BuildingToLot.Empty();
 	Clock = nullptr;
+	Crossings = nullptr;
 	ClearGround(); // Clear deja el actor vacio, como al principio.
 }
 
@@ -608,8 +647,21 @@ void ACityScene::BuildLayout()
 		Building->SetFolderPath(bWork ? TEXT("City/Trabajos") : TEXT("City/Casas"));
 #endif
 		SpawnedBuildings.Add(Building);
+		BuildingToLot.Add(Building, ThisIndex);
 	}
 
+	// Aceras + cebras + semaforos y bancos van antes que los arboles: estos esquivan sus posiciones.
+	Sidewalks.Build(Layout, SidewalkWalkInset, StreetCrossingCost);
+	TreeAvoidSpots.Reset();
+	Crossings = World->SpawnActor<ACityCrossings>(ACityCrossings::StaticClass(), SceneTransform, Params);
+	if (Crossings)
+	{
+		Crossings->Tags.Add(GetOwnTag());
+		Crossings->Build(Sidewalks, SidewalkWalkInset, SidewalkHeight, CrosswalkHeight);
+		TreeAvoidSpots.Append(Crossings->GetPoleSpots());
+	}
+	BuildBenches(SceneTransform);
+	TreeAvoidSpots.Append(BenchSpots);
 	BuildTrees(SceneTransform);
 }
 
@@ -776,19 +828,53 @@ void ACityScene::StartScene()
 	Clock->Configure(DayDuration, StartHour);
 
 	const int32 NumCitizens = FMath::Min(Homes.Num(), MaxCitizens);
+
+	// Red de aceras de la ciudad: las rutas van de fachada a fachada por las aceras y solo cruzan la calle por las esquinas.
+	const FTransform SceneTransform(GetActorRotation(), GetActorLocation(), FVector::OneVector);
+
 	for (int32 I = 0; I < NumCitizens; ++I)
 	{
 		ACityBuilding* Home = Homes[I];
-		ACityBuilding* Work = Works[Rng.RandRange(0, Works.Num() - 1)];
+		const int32* HomeLot = BuildingToLot.Find(Home);
+		if (!HomeLot)
+		{
+			continue;
+		}
 
-		const FVector Start = Home->GetEntranceLocation() + FVector(0.f, 0.f, 100.f);
-		ACityPerson* Person = World->SpawnActor<ACityPerson>(PersonClass, Start, FRotator::ZeroRotator, Params);
+		// Trabajo cercano: uno al azar entre los NearestWorkChoices mas proximos a la casa.
+		TArray<ACityBuilding*> NearWorks = Works;
+		const FVector HomeLoc = Home->GetActorLocation();
+		NearWorks.Sort([&HomeLoc](const ACityBuilding& A, const ACityBuilding& B)
+		{
+			return FVector::DistSquared2D(A.GetActorLocation(), HomeLoc) < FVector::DistSquared2D(B.GetActorLocation(), HomeLoc);
+		});
+		const int32 Pool = FMath::Clamp(NearestWorkChoices, 1, NearWorks.Num());
+		ACityBuilding* Work = NearWorks[Rng.RandRange(0, Pool - 1)];
+		const int32* WorkLot = BuildingToLot.Find(Work);
+		if (!WorkLot)
+		{
+			continue;
+		}
+
+		TArray<FVector2D> Path2D;
+		TArray<uint8> CrossAxis;
+		if (!Sidewalks.FindRoute(Layout.Lots[*HomeLot], Layout.Lots[*WorkLot], Path2D, &CrossAxis))
+		{
+			continue;
+		}
+		TArray<FVector> RouteToWork;
+		for (const FVector2D& P : Path2D)
+		{
+			RouteToWork.Add(SceneTransform.TransformPosition(FVector(P.X, P.Y, SidewalkHeight)));
+		}
+
+		ACityPerson* Person = World->SpawnActor<ACityPerson>(PersonClass, RouteToWork[0] + FVector(0.f, 0.f, 100.f), FRotator::ZeroRotator, Params);
 		if (Person)
 		{
 			Person->Tags.Add(GetOwnTag());
-			Person->SetRoute(Home, Work, Clock);
+			Person->SetRoute(Home, Work, Clock, RouteToWork, CrossAxis, Crossings);
 			SpawnedPeople.Add(Person);
 		}
 	}
 
-}
+}
