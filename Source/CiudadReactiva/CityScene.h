@@ -47,26 +47,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "City|Tool")
 	void GenerateLayout();
 
-	/** Regenera con la seed actual (el mismo "mapa" pero con los parametros nuevos). */
-	UFUNCTION(BlueprintCallable, Category = "City|Tool")
-	void RegenerateLayout();
-
-	/** Guarda todos los parametros del widget de una vez. NO regenera: usa el boton Generate (GenerateLayout). */
-	UFUNCTION(BlueprintCallable, Category = "City|Tool")
-	void ApplyParamsAndRegenerate(
-		int32 InBlocksX, int32 InBlocksY,
-		float InStreetWidth,
-		float InMinBlockSize, float InMaxBlockSize,
-		float InLotSize,
-		float InBlockNoise, float InParkNoise, float InParkThreshold, float InHeightNoise);
-
 	/** Lee los valores ACTUALES de los spinboxes del widget (por nombre) y los copia a la escena. Llamalo justo antes de GenerateLayout:
 	 *  asi la ciudad usa siempre lo que muestra el widget, aunque no se haya tocado ningun spinbox. */
 	UFUNCTION(BlueprintCallable, Category = "City|Tool")
 	void SyncFromWidget(UUserWidget* Widget);
-
-	UFUNCTION(BlueprintPure, Category = "City|Tool")
-	int32 GetNumBuildings() const { return SpawnedBuildings.Num(); }
 
 	/** Grafo PCG que genera calles y aceras (nodos City Layout + Street Surfaces del plugin EnekoMartinTools). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Tool")
@@ -321,7 +305,7 @@ private:
 	/** Indices de las parcelas que son trabajo (las mas altas). */
 	TSet<int32> WorkLots;
 	void BuildLayout();
-	void GenerateLayoutInternal(bool bNewSeed);
+	void GenerateLayoutInternal();
 
 	FName GetOwnTag() const;
 

@@ -12,7 +12,6 @@
 #include "Engine/Texture.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Misc/PackageName.h"
-#include "Engine/StaticMesh.h"
 
 
 namespace

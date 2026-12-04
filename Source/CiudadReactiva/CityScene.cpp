@@ -20,7 +20,6 @@
 #include "PCGGraph.h"
 #include "PCGNode.h"
 #include "PCGPoissonDisk.h"
-#include "CitySidewalk.h"
 #include "PCGStreetSurfaceSettings.h"
 #include "Math/RandomStream.h"
 #include "Blueprint/UserWidget.h"
@@ -665,7 +664,7 @@ void ACityScene::BuildLayout()
 	BuildTrees(SceneTransform);
 }
 
-void ACityScene::GenerateLayoutInternal(bool bNewSeed)
+void ACityScene::GenerateLayoutInternal()
 {
 	ClearScene();
 
@@ -674,12 +673,11 @@ void ACityScene::GenerateLayoutInternal(bool bNewSeed)
 		return;
 	}
 
-	if (bNewSeed && bRandomizeSeed)
+	if (bRandomizeSeed)
 	{
 		Seed = FMath::RandRange(0, MAX_int32 - 1);
 	}
 	BuildLayout();
-
 }
 
 void ACityScene::SyncFromOpenToolWidget()
@@ -708,34 +706,7 @@ void ACityScene::SyncFromOpenToolWidget()
 void ACityScene::GenerateLayout()
 {
 	SyncFromOpenToolWidget();
-	GenerateLayoutInternal(true);
-}
-
-void ACityScene::RegenerateLayout()
-{
-	SyncFromOpenToolWidget();
-	GenerateLayoutInternal(false);
-}
-
-void ACityScene::ApplyParamsAndRegenerate(
-	int32 InBlocksX, int32 InBlocksY,
-	float InStreetWidth,
-	float InMinBlockSize, float InMaxBlockSize,
-	float InLotSize,
-	float InBlockNoise, float InParkNoise, float InParkThreshold, float InHeightNoise)
-{
-	BlocksX = InBlocksX;
-	BlocksY = InBlocksY;
-	StreetWidth = InStreetWidth;
-	MinBlockSize = InMinBlockSize;
-	MaxBlockSize = InMaxBlockSize;
-	TargetLotSize = InLotSize;
-	BlockSizeNoiseScale = InBlockNoise;
-	ParkNoiseScale = InParkNoise;
-	ParkThreshold = InParkThreshold;
-	HeightNoiseScale = InHeightNoise;
-
-	// Solo guarda los parametros: la ciudad se regenera con el boton Generate (GenerateLayout / RegenerateLayout).
+	GenerateLayoutInternal();
 }
 
 void ACityScene::SyncFromWidget(UUserWidget* Widget)
