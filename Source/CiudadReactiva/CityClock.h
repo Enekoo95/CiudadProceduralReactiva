@@ -21,10 +21,6 @@ public:
 
 	float getHour() const { return Hour; }
 
-	int32 getDay() const { return Day; }
-
-	// Called when the game starts or when spawned
-	virtual void BeginPlay() override;
 	UPROPERTY(VisibleAnywhere, Category = "Clock")
 	TObjectPtr<USceneComponent> Root;
 

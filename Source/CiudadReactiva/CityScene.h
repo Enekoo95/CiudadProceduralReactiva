@@ -130,10 +130,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets", meta = (EditCondition = "bSpawnBenches", ClampMin = "60"))
 	float BenchEdgeOffset = 150.0f;
 
-	/** Escala de los arboles (los de CARLA miden ~10 m; esta ciudad es pequena). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets", meta = (ClampMin = "0.05"))
-	float TreeScale = 0.35f;
-
 	/** Altura aproximada de los arboles en cm (cada malla se escala a esta altura, con algo de variacion). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets", meta = (ClampMin = "100"))
 	float TreeHeight = 450.0f;

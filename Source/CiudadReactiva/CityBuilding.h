@@ -46,10 +46,7 @@ public:
 	FCityMeshFit SetBuildingMesh(UStaticMesh* InMesh, const FVector& TargetSize, float YawOffset = 0.f, float MaxUniformScale = 1.f);
 	EBuildingType GetBuildingType() const { return BuildingType; }
 
-	FVector GetEntranceLocation() const;
 protected:
-	// Called when the game starts or when spawned
-	virtual void BeginPlay() override;
 
 	UPROPERTY(VisibleAnywhere, Category = "Building")
 	TObjectPtr<USceneComponent> Root;
@@ -58,18 +55,8 @@ protected:
 	TObjectPtr<UStaticMeshComponent> Mesh;
 
 	UPROPERTY(EditAnywhere, Category = "Building")
-	TObjectPtr<USceneComponent> Entrance;
-
-	UPROPERTY(EditAnywhere, Category = "Building")
 	EBuildingType BuildingType = EBuildingType::Home;
-
-	UPROPERTY(EditAnywhere, Category = "Building")
-	bool bShowLabel = false;
 
 	bool bUsesAssetMesh = false;
 
-public:
-	// Called every frame
-	virtual void Tick(float DeltaTime) override;
-
-};
+};

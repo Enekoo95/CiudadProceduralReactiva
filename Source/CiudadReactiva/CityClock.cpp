@@ -44,12 +44,3 @@ void ACityClock::Tick(float DeltaTime)
 		GEngine->AddOnScreenDebugMessage(-1, 0.0f, FColor::Green, FString::Printf(TEXT("Day: %d, Time: %02d:%02d"), Day, H, M));
 	}
 }
-
-// Called when the game starts or when spawned
-void ACityClock::BeginPlay()
-{
-	Super::BeginPlay();
-	
-}
-
-

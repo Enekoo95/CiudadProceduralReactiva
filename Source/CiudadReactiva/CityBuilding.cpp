@@ -6,7 +6,6 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "MaterialShared.h"
-#include "DrawDebugHelpers.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -164,9 +163,6 @@ ACityBuilding::ACityBuilding()
 		Mesh->SetMaterial(0, BuildingMaterial.Object);
 	}
 
-	Entrance = CreateDefaultSubobject<USceneComponent>(TEXT("Entrance"));
-	Entrance->SetupAttachment(Root);
-
 	SetSize(FVector(300.0f, 300.0f, 500.0f));
 }
 
@@ -185,23 +181,12 @@ void ACityBuilding::SetBuildingType(EBuildingType NewType)
 			MID->SetVectorParameterValue(TEXT("Color"), bIsHome ? FLinearColor::Blue : FLinearColor::Green);
 		}
 	}
-	if (bShowLabel)
-	{
-		DrawDebugString(GetWorld(), GetActorLocation() + FVector(0.f, 0.f, 600.f),
-			bIsHome ? TEXT("CASA") : TEXT("TRABAJO"), nullptr, FColor::White, 100000.f, false, 2.f);
-	}
-}
-
-FVector ACityBuilding::GetEntranceLocation() const
-{
-	return Entrance->GetComponentLocation();
 }
 
 void ACityBuilding::SetSize(const FVector& NewSize)
 {
 	Mesh->SetRelativeScale3D(NewSize / 100.0f);
 	Mesh->SetRelativeLocation(FVector(0.0f, 0.0f, NewSize.Z * 0.5f));
-	Entrance->SetRelativeLocation(FVector(NewSize.X * 0.5f + 100.f, 0.f, 0.f));
 }
 
 void ACityBuilding::ApplyMaterials(UStaticMeshComponent* Comp, UStaticMesh* InMesh, const FLinearColor& Tint)
@@ -227,20 +212,14 @@ FCityMeshFit ACityBuilding::ComputeMeshFit(UStaticMesh* InMesh, const FVector& T
 		return Fit;
 	}
 
-	// Escala uniforme que hace caber la huella en la parcela, probando la malla girada 0 y 90 grados.
-	auto FitScale = [&](bool bSwap)
+	// Escala uniforme que hace caber la huella (sin girar) en la parcela.
+	auto FitScale = [&]()
 		{
-			const float EX = bSwap ? Ext.Y : Ext.X;
-			const float EY = bSwap ? Ext.X : Ext.Y;
-			return FMath::Min(TargetSize.X / (2.f * EX), TargetSize.Y / (2.f * EY));
+			return FMath::Min(TargetSize.X / (2.f * Ext.X), TargetSize.Y / (2.f * Ext.Y));
 		};
-	const float Scale0 = FitScale(false);
-	const float Scale90 = FitScale(true);
-	// Sin girar 90 grados: la fachada debe seguir mirando a la calle (y a donde espera la entrada / los ciudadanos).
-	const bool bSwap = false;
-	(void)Scale90;
-	const float XYScale = bSwap ? Scale90 : Scale0;
-	const float Yaw = YawOffset + (bSwap ? 90.f : 0.f);
+	// Sin girar 90 grados: la fachada debe seguir mirando a la calle (y a donde esperan los ciudadanos).
+	const float XYScale = FitScale();
+	const float Yaw = YawOffset;
 
 	// Escala uniforme (sin deformar la fachada): cabe en la huella y no pasa mucho de la altura de la parcela.
 	const float ZLimit = (TargetSize.Z * 1.3f) / (2.f * Ext.Z);
@@ -253,7 +232,7 @@ FCityMeshFit ACityBuilding::ComputeMeshFit(UStaticMesh* InMesh, const FVector& T
 	// Se hunde un poco la base en el suelo (equivale a subir el suelo) para que nunca quede flotando.
 	const float GroundEmbed = 40.f;
 	Fit.Location = -Fit.Rot.RotateVector(BaseCenter * Fit.Scale) - FVector(0.f, 0.f, GroundEmbed);
-	Fit.HalfDepth = (bSwap ? Ext.Y : Ext.X) * Uniform;
+	Fit.HalfDepth = Ext.X * Uniform;
 	Fit.bValid = true;
 	return Fit;
 }
@@ -272,20 +251,5 @@ FCityMeshFit ACityBuilding::SetBuildingMesh(UStaticMesh* InMesh, const FVector& 
 	bUsesAssetMesh = true;
 	Mesh->SetVisibility(false);
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-
-	Entrance->SetRelativeLocation(FVector(Fit.HalfDepth + 100.f, 0.f, 0.f));
 	return Fit;
-}
-
-void ACityBuilding::BeginPlay()
-{
-	Super::BeginPlay();
-
-}
-
-// Called every frame
-void ACityBuilding::Tick(float DeltaTime)
-{
-	Super::Tick(DeltaTime);
-
 }
