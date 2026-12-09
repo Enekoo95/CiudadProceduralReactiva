@@ -1,6 +1,6 @@
 #include "Props/CityBenches.h"
 
-#include "Layout/CityLayout.h"
+#include "CityLayout.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/StaticMesh.h"
@@ -55,7 +55,8 @@ void ACityBenches::AddBench(const FVector& Pos, float YawDeg)
 	AddPart(Metal, FVector(-22.f, 78.f, SeatH + 20.f), FVector(6.f, 7.f, 40.f));    // soporte respaldo der
 }
 
-int32 ACityBenches::Build(const FCityLayout& Layout, int32 Seed, float SidewalkHeight, float Spacing, float EdgeOffset, float CornerClearance)
+int32 ACityBenches::Build(const FCityLayout& Layout, int32 Seed, float SidewalkHeight, float Spacing, float EdgeOffset, float CornerClearance,
+	const TFunction<float(const FVector2D&)>& HeightFn)
 {
 	Wood = MakeISM(FLinearColor(0.32f, 0.17f, 0.07f));
 	Metal = MakeISM(FLinearColor(0.05f, 0.05f, 0.055f));
@@ -97,7 +98,7 @@ int32 ACityBenches::Build(const FCityLayout& Layout, int32 Seed, float SidewalkH
 			{
 				const float T = -Usable * 0.5f + Step * (i + 0.5f) + Rng.FRandRange(-0.1f, 0.1f) * Step;
 				const FVector2D P = S.Mid + S.Along * T + S.Inward * EdgeOffset;
-				AddBench(FVector(P.X, P.Y, SidewalkHeight), Yaw);
+				AddBench(FVector(P.X, P.Y, SidewalkHeight + (HeightFn ? HeightFn(P) : 0.f)), Yaw);
 				FCityBenchSpot& Spot = Spots.AddDefaulted_GetRef();
 				Spot.Pos = P;
 				Spot.Inward = S.Inward;

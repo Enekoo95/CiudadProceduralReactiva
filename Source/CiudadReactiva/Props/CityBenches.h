@@ -33,7 +33,8 @@ public:
 	const TArray<FCityBenchSpot>& GetSpots() const { return Spots; }
 
 	/** Reparte bancos por el perimetro de los parques. Devuelve cuantos ha puesto. */
-	int32 Build(const FCityLayout& Layout, int32 Seed, float SidewalkHeight, float Spacing, float EdgeOffset, float CornerClearance);
+	int32 Build(const FCityLayout& Layout, int32 Seed, float SidewalkHeight, float Spacing, float EdgeOffset, float CornerClearance,
+		const TFunction<float(const FVector2D&)>& HeightFn = nullptr);
 
 private:
 	UPROPERTY(VisibleAnywhere, Category = "Benches")

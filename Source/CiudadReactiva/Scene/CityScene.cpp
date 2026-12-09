@@ -19,8 +19,8 @@
 #include "PCGComponent.h"
 #include "PCGGraph.h"
 #include "PCGNode.h"
-#include "PCG/PCGPoissonDisk.h"
-#include "PCG/PCGStreetSurfaceSettings.h"
+#include "PCGPoissonDisk.h"
+#include "PCGStreetSurfaceSettings.h"
 #include "Math/RandomStream.h"
 #include "Blueprint/UserWidget.h"
 #include "UObject/UObjectIterator.h"
@@ -84,7 +84,9 @@ namespace
 
 ACityScene::ACityScene()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = true;
+	PrimaryActorTick.TickInterval = 0.5f; // solo vigila el terreno en el editor
 
 	BuildingClass = ACityBuilding::StaticClass();
 	PersonClass = ACityPerson::StaticClass();
@@ -169,8 +171,8 @@ FCityLayoutParams ACityScene::GetCityLayoutParams() const
 	P.BlocksX = BlocksX;
 	P.BlocksY = BlocksY;
 	P.StreetWidth = StreetWidth;
-	P.MinBlockSize = MinBlockSize;
-	P.MaxBlockSize = MaxBlockSize;
+	P.BlockSizeX = MinBlockSize;
+	P.BlockSizeY = MaxBlockSize;
 	P.TargetLotSize = TargetLotSize;
 	P.MinFootprint = MinFootprint;
 	P.MaxFootprint = MaxFootprint;
@@ -178,7 +180,6 @@ FCityLayoutParams ACityScene::GetCityLayoutParams() const
 	P.MaxBuildingHeight = MaxBuildingHeight;
 	P.SurfaceHeight = SidewalkHeight;
 	P.bUsePerlinNoise = bUsePerlinNoise;
-	P.BlockSizeNoiseScale = BlockSizeNoiseScale;
 	P.ParkNoiseScale = ParkNoiseScale;
 	P.ParkThreshold = ParkThreshold;
 	P.HeightNoiseScale = HeightNoiseScale;
@@ -195,13 +196,12 @@ void ACityScene::SanitizeParams()
 	BlocksY = P.BlocksY;
 	StreetWidth = P.StreetWidth;
 	TargetLotSize = P.TargetLotSize;
-	MinBlockSize = P.MinBlockSize;
-	MaxBlockSize = P.MaxBlockSize;
+	MinBlockSize = P.BlockSizeX;
+	MaxBlockSize = P.BlockSizeY;
 	MinFootprint = P.MinFootprint;
 	MaxFootprint = P.MaxFootprint;
 	MinBuildingHeight = P.MinBuildingHeight;
 	MaxBuildingHeight = P.MaxBuildingHeight;
-	BlockSizeNoiseScale = P.BlockSizeNoiseScale;
 	ParkNoiseScale = P.ParkNoiseScale;
 	HeightNoiseScale = P.HeightNoiseScale;
 	ParkThreshold = P.ParkThreshold;
@@ -246,6 +246,218 @@ void ACityScene::SnapToGround()
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Terreno: la ciudad se adapta al relieve que haya debajo
+// ---------------------------------------------------------------------------
+
+void ACityScene::SampleTerrain()
+{
+	TerrainGrid.Reset();
+	TerrainNX = TerrainNY = 0;
+	bTerrainFlat = true;
+
+	UWorld* World = GetWorld();
+	if (!bConformToTerrain || !World)
+	{
+		return;
+	}
+
+	const float SizeX = Layout.TotalSize.X;
+	const float SizeY = Layout.TotalSize.Y;
+	// Como mucho ~60000 mediciones, aunque la ciudad sea enorme.
+	const float Step = FMath::Max3(TerrainGridStep, 100.f, FMath::Sqrt((SizeX * SizeY) / 60000.f));
+	const int32 NX = FMath::Max(2, FMath::CeilToInt(SizeX / Step) + 1);
+	const int32 NY = FMath::Max(2, FMath::CeilToInt(SizeY / Step) + 1);
+	const FVector2D StepV(SizeX / (NX - 1), SizeY / (NY - 1));
+	const FVector2D Half(SizeX * 0.5f, SizeY * 0.5f);
+
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(CityTerrain), false, this);
+	TArray<AActor*> Own;
+	UGameplayStatics::GetAllActorsWithTag(World, GetOwnTag(), Own);
+	Query.AddIgnoredActors(Own);
+
+	const FTransform T = GetActorTransform();
+	const float BaseZ = GetActorLocation().Z;
+	TArray<float> Grid;
+	Grid.SetNumUninitialized(NX * NY);
+	float MinH = TNumericLimits<float>::Max();
+	float MaxH = -TNumericLimits<float>::Max();
+	for (int32 IY = 0; IY < NY; ++IY)
+	{
+		for (int32 IX = 0; IX < NX; ++IX)
+		{
+			const FVector W = T.TransformPosition(FVector(-Half.X + IX * StepV.X, -Half.Y + IY * StepV.Y, 0.f));
+			FHitResult Hit;
+			float H = 0.f;
+			if (World->LineTraceSingleByChannel(Hit, FVector(W.X, W.Y, BaseZ + 50000.f), FVector(W.X, W.Y, BaseZ - 50000.f), ECC_Visibility, Query))
+			{
+				H = Hit.ImpactPoint.Z - BaseZ;
+			}
+			Grid[IY * NX + IX] = H;
+			MinH = FMath::Min(MinH, H);
+			MaxH = FMath::Max(MaxH, H);
+		}
+	}
+
+	// Suelo llano (menos de 10 cm de desnivel): se genera como siempre.
+	bTerrainFlat = (MaxH - MinH) < 10.f;
+	if (!bTerrainFlat)
+	{
+		TerrainGrid = MoveTemp(Grid);
+		TerrainNX = NX;
+		TerrainNY = NY;
+		TerrainStep = StepV;
+		TerrainHalf = Half;
+		UE_LOG(LogTemp, Log, TEXT("CityScene: terreno con relieve (%.0f cm de desnivel): la ciudad se adapta."), MaxH - MinH);
+	}
+}
+
+float ACityScene::TerrainOffsetAt(const FVector2D& Local) const
+{
+	if (TerrainGrid.IsEmpty())
+	{
+		return 0.f;
+	}
+	const float FX = FMath::Clamp((Local.X + TerrainHalf.X) / TerrainStep.X, 0.f, static_cast<float>(TerrainNX - 1));
+	const float FY = FMath::Clamp((Local.Y + TerrainHalf.Y) / TerrainStep.Y, 0.f, static_cast<float>(TerrainNY - 1));
+	const int32 X0 = FMath::Min(FMath::FloorToInt(FX), TerrainNX - 2);
+	const int32 Y0 = FMath::Min(FMath::FloorToInt(FY), TerrainNY - 2);
+	const float AX = FX - X0;
+	const float AY = FY - Y0;
+	const float H00 = TerrainGrid[Y0 * TerrainNX + X0];
+	const float H10 = TerrainGrid[Y0 * TerrainNX + X0 + 1];
+	const float H01 = TerrainGrid[(Y0 + 1) * TerrainNX + X0];
+	const float H11 = TerrainGrid[(Y0 + 1) * TerrainNX + X0 + 1];
+	return FMath::Lerp(FMath::Lerp(H00, H10, AX), FMath::Lerp(H01, H11, AX), AY);
+}
+
+float ACityScene::SurfaceZ(const FVector2D& Local) const
+{
+	return TerrainGrid.IsEmpty() ? 0.f : TerrainOffsetAt(Local) + TerrainLift;
+}
+
+void ACityScene::AddConformSlab(UInstancedStaticMeshComponent* Target, const FVector2D& Center, const FVector2D& Size, float Top, float Thickness, float Tile) const
+{
+	const int32 NX = FMath::Max(1, FMath::RoundToInt(Size.X / Tile));
+	const int32 NY = FMath::Max(1, FMath::RoundToInt(Size.Y / Tile));
+	const float TX = Size.X / NX;
+	const float TY = Size.Y / NY;
+	TArray<FTransform> Batch;
+	Batch.Reserve(NX * NY);
+	for (int32 IX = 0; IX < NX; ++IX)
+	{
+		for (int32 IY = 0; IY < NY; ++IY)
+		{
+			const FVector2D P(Center.X - Size.X * 0.5f + TX * (IX + 0.5f), Center.Y - Size.Y * 0.5f + TY * (IY + 0.5f));
+			// Plano del terreno en la baldosa: normal a partir de la pendiente en X e Y.
+			const float DX = (TerrainOffsetAt(P + FVector2D(TX * 0.5f, 0.f)) - TerrainOffsetAt(P - FVector2D(TX * 0.5f, 0.f))) / TX;
+			const float DY = (TerrainOffsetAt(P + FVector2D(0.f, TY * 0.5f)) - TerrainOffsetAt(P - FVector2D(0.f, TY * 0.5f))) / TY;
+			const FVector N = FVector(-DX, -DY, 1.f).GetSafeNormal();
+			const FVector TopPoint(P.X, P.Y, SurfaceZ(P) + Top);
+			// Un poco mas grande (2%) para que no queden rendijas entre baldosas vecinas inclinadas.
+			Batch.Add(FTransform(FQuat::FindBetweenNormals(FVector::UpVector, N), TopPoint - N * (Thickness * 0.5f),
+				FVector(TX * 1.02f / 100.f, TY * 1.02f / 100.f, Thickness / 100.f)));
+		}
+	}
+	Target->AddInstances(Batch, /*bShouldReturnIndices=*/false);
+}
+
+void ACityScene::AddBuildingPlinth(const FCityLot& Lot, float TopZ)
+{
+	if (!BlockSlabs)
+	{
+		return;
+	}
+	const FRotator Yaw(0.f, Lot.Yaw, 0.f);
+	const FVector2D Center(Lot.Location.X, Lot.Location.Y);
+	const float HD = Lot.Depth * 0.5f * 0.9f;
+	const float HW = Lot.Width * 0.5f * 0.9f;
+	float MinH = TerrainOffsetAt(Center);
+	for (int32 I = 0; I < 4; ++I)
+	{
+		const FVector Corner = Yaw.RotateVector(FVector((I & 1) ? HD : -HD, (I & 2) ? HW : -HW, 0.f));
+		MinH = FMath::Min(MinH, TerrainOffsetAt(Center + FVector2D(Corner.X, Corner.Y)));
+	}
+	const float Bottom = MinH - 40.f;
+	if (TopZ - Bottom < 50.f)
+	{
+		return;
+	}
+	BlockSlabs->AddInstance(FTransform(Yaw, FVector(Center.X, Center.Y, (Bottom + TopZ) * 0.5f),
+		FVector(HD * 2.f / 100.f, HW * 2.f / 100.f, (TopZ - Bottom) / 100.f)));
+}
+
+uint32 ACityScene::ComputeTerrainSignature() const
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return 0;
+	}
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(CityTerrainSig), false, this);
+	TArray<AActor*> Own;
+	UGameplayStatics::GetAllActorsWithTag(World, GetOwnTag(), Own);
+	Query.AddIgnoredActors(Own);
+
+	const int32 N = 24;
+	const FTransform T = GetActorTransform();
+	const float BaseZ = GetActorLocation().Z;
+	uint32 Hash = 0;
+	for (int32 IY = 0; IY < N; ++IY)
+	{
+		for (int32 IX = 0; IX < N; ++IX)
+		{
+			const FVector W = T.TransformPosition(FVector(Layout.TotalSize.X * (IX / float(N - 1) - 0.5f), Layout.TotalSize.Y * (IY / float(N - 1) - 0.5f), 0.f));
+			FHitResult Hit;
+			int32 H = MIN_int32;
+			if (World->LineTraceSingleByChannel(Hit, FVector(W.X, W.Y, BaseZ + 50000.f), FVector(W.X, W.Y, BaseZ - 50000.f), ECC_Visibility, Query))
+			{
+				H = FMath::RoundToInt(Hit.ImpactPoint.Z);
+			}
+			Hash = HashCombine(Hash, GetTypeHash(H));
+		}
+	}
+	return Hash;
+}
+
+void ACityScene::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+#if WITH_EDITOR
+	// Solo en el editor: si cambia el terreno (esculpir, mover una malla) y se queda quieto 1 s, se regenera la ciudad sobre el nuevo relieve.
+	UWorld* World = GetWorld();
+	if (!bAutoAdaptToTerrain || !bConformToTerrain || !bGenerated || !World || World->IsGameWorld())
+	{
+		return;
+	}
+	TerrainTimer += DeltaSeconds;
+	if (TerrainTimer < 0.5f)
+	{
+		return;
+	}
+	TerrainTimer = 0.f;
+
+	const uint32 Sig = ComputeTerrainSignature();
+	if (Sig != LastTerrainSig)
+	{
+		LastTerrainSig = Sig;
+		bTerrainDirty = true;
+		TerrainDirtyTime = 0.f;
+	}
+	else if (bTerrainDirty)
+	{
+		TerrainDirtyTime += 0.5f;
+		if (TerrainDirtyTime >= 1.0f)
+		{
+			bTerrainDirty = false;
+			ClearScene();
+			BuildLayout(); // misma seed y parametros: solo cambia la altura
+		}
+	}
+#endif
+}
+
 FName ACityScene::GetOwnTag() const
 {
 	return FName(*FString::Printf(TEXT("CityOf_%s"), *GetName()));
@@ -282,6 +494,18 @@ void ACityScene::RebuildGround()
 
 	SetActorScale3D(FVector::OneVector);
 
+	SampleTerrain();
+#if WITH_EDITOR
+	LastTerrainSig = bConformToTerrain ? ComputeTerrainSignature() : 0;
+	bTerrainDirty = false;
+#endif
+	if (!bTerrainFlat && Ground)
+	{
+		// Con relieve no hay cubo plano de base: calles y aceras siguen el terreno.
+		Ground->SetVisibility(false);
+		Ground->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
+
 	// El cubo gigante de antes solo sirve de base oscura; las calles se pintan con baldosas para que la textura se repita.
 	Ground->SetRelativeScale3D(FVector(Layout.TotalSize.X / 100.f, Layout.TotalSize.Y / 100.f, 1.0f));
 	Ground->SetRelativeLocation(FVector(0.f, 0.f, -52.f));
@@ -300,9 +524,16 @@ void ACityScene::RebuildGround()
 	// Con ciudades enormes las baldosas se agrandan para no pasar de MaxGroundTiles (si no, el editor se queda sin memoria).
 	const float MinTileForBudget = FMath::Sqrt((Layout.TotalSize.X * Layout.TotalSize.Y) / FMath::Max(MaxGroundTiles, 1000));
 	const float Tile = FMath::Max3(GroundTileSize, 100.f, MinTileForBudget);
-	AddTiledSlab(RoadTiles, FVector2D(0.f, 0.f), FVector2D(Layout.TotalSize.X, Layout.TotalSize.Y), -50.f, 50.f, Tile); // la calzada acaba en z=0; las manzanas suben SidewalkHeight por encima = bordillo
+	if (bTerrainFlat)
+	{
+		AddTiledSlab(RoadTiles, FVector2D(0.f, 0.f), FVector2D(Layout.TotalSize.X, Layout.TotalSize.Y), -50.f, 50.f, Tile); // la calzada acaba en z=0; las manzanas suben SidewalkHeight por encima = bordillo
+	}
+	else
+	{
+		AddConformSlab(RoadTiles, FVector2D(0.f, 0.f), FVector2D(Layout.TotalSize.X, Layout.TotalSize.Y), 0.f, 50.f + TerrainFoundation, Tile);
+	}
 
-	const bool bPCGSurfaces = bUsePCGStreets && CityGraph != nullptr;
+	const bool bPCGSurfaces = bUsePCGStreets && CityGraph != nullptr && bTerrainFlat;
 
 	for (const FCityBlock& Block : Layout.Blocks)
 	{
@@ -311,8 +542,16 @@ void ACityScene::RebuildGround()
 		const float Inset = bPCGSurfaces ? 4.f : 0.f;
 		const float Lower = bPCGSurfaces ? 2.f : 0.f;
 		UInstancedStaticMeshComponent* Target = Block.bPark ? ParkSlabs.Get() : BlockSlabs.Get();
-		AddTiledSlab(Target, FVector2D(Block.Center.X, Block.Center.Y),
-			FVector2D(FMath::Max(Block.Size.X - Inset, 1.f), FMath::Max(Block.Size.Y - Inset, 1.f)), 0.f, SidewalkHeight - Lower, Tile);
+		const FVector2D BlockCenter(Block.Center.X, Block.Center.Y);
+		const FVector2D BlockSize(FMath::Max(Block.Size.X - Inset, 1.f), FMath::Max(Block.Size.Y - Inset, 1.f));
+		if (bTerrainFlat)
+		{
+			AddTiledSlab(Target, BlockCenter, BlockSize, 0.f, SidewalkHeight - Lower, Tile);
+		}
+		else
+		{
+			AddConformSlab(Target, BlockCenter, BlockSize, SidewalkHeight - Lower, SidewalkHeight - Lower + TerrainFoundation, Tile);
+		}
 	}
 
 	ApplyColor(GroundMID, Ground.Get(), FLinearColor(0.02f, 0.02f, 0.02f));
@@ -404,7 +643,7 @@ void ACityScene::BuildTrees(const FTransform& SceneTransform)
 				continue;
 			}
 			UStaticMesh* TreeMesh = Meshes[Rng.RandRange(0, Meshes.Num() - 1)];
-			const FVector Location(Point.X, Point.Y, SidewalkHeight);
+			const FVector Location = LocalSurface(Point);
 			const float MeshHeight = FMath::Max(TreeMesh->GetBounds().BoxExtent.Z * 2.f, 1.f);
 			const float Scale = (FMath::Max(TreeHeight, 100.f) / MeshHeight) * Rng.FRandRange(0.8f, 1.2f);
 			const FTransform Local(FRotator(0.f, Rng.FRandRange(0.f, 360.f), 0.f), Location, FVector(Scale));
@@ -438,7 +677,7 @@ void ACityScene::BuildBenches(const FTransform& SceneTransform)
 	Benches->SetActorLabel(TEXT("Bancos"));
 #endif
 	// Dejamos libres las esquinas: ahi estan los pasos de cebra y los semaforos.
-	Benches->Build(Layout, Seed, SidewalkHeight, BenchSpacing, BenchEdgeOffset, 500.f);
+	Benches->Build(Layout, Seed, SidewalkHeight, BenchSpacing, BenchEdgeOffset, 500.f, [this](const FVector2D& P) { return SurfaceZ(P); });
 	BenchList = Benches->GetSpots();
 	for (const FCityBenchSpot& Spot : BenchList)
 	{
@@ -480,7 +719,7 @@ void ACityScene::RebuildStreets()
 		return;
 	}
 
-	if (!bUsePCGStreets || !CityGraph)
+	if (!bUsePCGStreets || !CityGraph || !bTerrainFlat)
 	{
 		PCG->CleanupLocal(/*bRemoveComponents=*/true);
 		return;
@@ -565,7 +804,7 @@ void ACityScene::BuildLayout()
 
 	// Necesario aqui: desde el widget los parametros cambian sin pasar por OnConstruction.
 	RebuildGround();
-	if (bSnapToGround)
+	if (bSnapToGround && bTerrainFlat)
 	{
 		SnapToGround();
 	}
@@ -616,7 +855,14 @@ void ACityScene::BuildLayout()
 		const FLinearColor Tint = bWork ? WorkColor : HomeColors[ColorRng.RandRange(0, UE_ARRAY_COUNT(HomeColors) - 1)];
 		UStaticMesh* BuildingMesh = PickBuildingMesh(Lot, ThisIndex, bWork);
 
-		const FTransform LocalTransform(FRotator(0.f, Lot.Yaw, 0.f), Lot.Location, FVector::OneVector);
+		// Con relieve, cada edificio se asienta a la altura del terreno bajo su parcela y lleva un zocalo hasta el suelo.
+		FVector LotLocation = Lot.Location;
+		if (!bTerrainFlat)
+		{
+			LotLocation.Z += SurfaceZ(FVector2D(Lot.Location.X, Lot.Location.Y));
+			AddBuildingPlinth(Lot, LotLocation.Z);
+		}
+		const FTransform LocalTransform(FRotator(0.f, Lot.Yaw, 0.f), LotLocation, FVector::OneVector);
 		const FTransform LotWorld = LocalTransform * SceneTransform;
 		const FVector LotSize(Lot.Depth, Lot.Width, Lot.Height);
 		const FCityMeshFit Fit = ACityBuilding::ComputeMeshFit(BuildingMesh, LotSize, BuildingMeshYawOffset, 1.0f);
@@ -661,7 +907,7 @@ void ACityScene::BuildLayout()
 	if (Crossings)
 	{
 		Crossings->Tags.Add(GetOwnTag());
-		Crossings->Build(Sidewalks, SidewalkWalkInset, SidewalkHeight, CrosswalkHeight);
+		Crossings->Build(Sidewalks, SidewalkWalkInset, SidewalkHeight, CrosswalkHeight, [this](const FVector2D& P) { return SurfaceZ(P); });
 		TreeAvoidSpots.Append(Crossings->GetPoleSpots());
 	}
 	BuildBenches(SceneTransform);
@@ -700,7 +946,7 @@ void ACityScene::SyncFromOpenToolWidget()
 		if (ClassName == TEXT("EUW_CityGenerator_C"))
 		{
 			SyncFromWidget(W);
-			UE_LOG(LogTemp, Display, TEXT("CityScene: parametros leidos del widget (%d x %d bloques, calle %.0f, lote %.0f, bloque %.0f-%.0f)."),
+			UE_LOG(LogTemp, Display, TEXT("CityScene: parametros leidos del widget (%d x %d bloques, calle %.0f, lote %.0f, bloque %.0f x %.0f)."),
 				BlocksX, BlocksY, StreetWidth, TargetLotSize, MinBlockSize, MaxBlockSize);
 			return;
 		}
@@ -741,9 +987,16 @@ void ACityScene::SyncFromWidget(UUserWidget* Widget)
 	if (ReadValue(TEXT("BlockBoxY"), V)) { BlocksY = FMath::RoundToInt(V); }
 	if (ReadValue(TEXT("StreetWidthSpinBox"), V)) { StreetWidth = V; }
 	if (ReadValue(TEXT("LotSizeSpinBox"), V)) { TargetLotSize = V; }
-	if (ReadValue(TEXT("BuildingBlocksSizeMinSpinBox"), V)) { MinBlockSize = V; }
-	if (ReadValue(TEXT("BuildingBlocksSizeMaxSpinBox"), V)) { MaxBlockSize = V; }
-	if (ReadValue(TEXT("BlockNoiseSpinBox"), V)) { BlockSizeNoiseScale = V; }
+	// Los nombres del widget no son homogeneos (BuildingsBlockSizeMin... / BuildingBlocksSizeMax...): se prueban todas las variantes.
+	// 1a casilla = lado X de las manzanas, 2a casilla = lado Y.
+	for (const TCHAR* Name : { TEXT("BuildingsBlockSizeMinSpinBox"), TEXT("BuildingBlocksSizeMinSpinBox"), TEXT("BuildingsBlocksSizeMinSpinBox"), TEXT("BuildingBlockSizeMinSpinBox") })
+	{
+		if (ReadValue(Name, V)) { MinBlockSize = V; break; }
+	}
+	for (const TCHAR* Name : { TEXT("BuildingBlocksSizeMaxSpinBox"), TEXT("BuildingsBlockSizeMaxSpinBox"), TEXT("BuildingsBlocksSizeMaxSpinBox"), TEXT("BuildingBlockSizeMaxSpinBox") })
+	{
+		if (ReadValue(Name, V)) { MaxBlockSize = V; break; }
+	}
 	if (ReadValue(TEXT("ParkNoiseSpinBox"), V)) { ParkNoiseScale = V; }
 	if (ReadValue(TEXT("ParkThresholdSpinBox"), V)) { ParkThreshold = V; }
 	if (ReadValue(TEXT("HeightNoiseSpinBox"), V)) { HeightNoiseScale = V; }
@@ -813,7 +1066,7 @@ bool ACityScene::BuildParkGoerRoute(const FCityLot& HomeLot, const FVector& Home
 	OutRoute.Reset();
 	for (const FVector2D& P : Path)
 	{
-		OutRoute.Add(SceneTransform.TransformPosition(FVector(P.X, P.Y, SidewalkHeight)));
+		OutRoute.Add(SceneTransform.TransformPosition(LocalSurface(P)));
 	}
 	OutFacing = SceneTransform.TransformVector(FVector(Bench->Inward.X, Bench->Inward.Y, 0.f));
 	return true;
@@ -855,7 +1108,7 @@ void ACityScene::SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, co
 			TArray<FVector> Out;
 			for (const FVector2D& P : In)
 			{
-				Out.Add(SceneTransform.TransformPosition(FVector(P.X, P.Y, SidewalkHeight)));
+				Out.Add(SceneTransform.TransformPosition(LocalSurface(P)));
 			}
 			return Out;
 		};
@@ -888,7 +1141,7 @@ void ACityScene::SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, co
 		TArray<FVector> Out;
 		for (const FVector2D& P : In)
 		{
-			Out.Add(SceneTransform.TransformPosition(FVector(P.X, P.Y, SidewalkHeight)));
+			Out.Add(SceneTransform.TransformPosition(LocalSurface(P)));
 		}
 		return Out;
 	};
@@ -1014,7 +1267,7 @@ void ACityScene::StartScene()
 		TArray<FVector> RouteToWork;
 		for (const FVector2D& P : Path2D)
 		{
-			RouteToWork.Add(SceneTransform.TransformPosition(FVector(P.X, P.Y, SidewalkHeight)));
+			RouteToWork.Add(SceneTransform.TransformPosition(LocalSurface(P)));
 		}
 
 		ACityPerson* Person = World->SpawnActor<ACityPerson>(PersonClass, RouteToWork[0] + FVector(0.f, 0.f, 100.f), FRotator::ZeroRotator, Params);

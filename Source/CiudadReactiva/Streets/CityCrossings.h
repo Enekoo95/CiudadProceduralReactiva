@@ -23,7 +23,9 @@ public:
 	ACityCrossings();
 
 	/** Crea cebras y postes. El actor debe estar ya colocado con la transformacion de la ciudad (todo se dibuja en local). */
-	void Build(const FCitySidewalkNetwork& Network, float WalkInset, float SidewalkHeight, float MarkHeight = 12.f);
+	/** HeightFn: altura extra (cm) del terreno en un punto local; las marcas se inclinan con la calle y los postes suben con la acera. */
+	void Build(const FCitySidewalkNetwork& Network, float WalkInset, float SidewalkHeight, float MarkHeight = 12.f,
+		const TFunction<float(const FVector2D&)>& HeightFn = nullptr);
 
 	/** Posiciones locales de los postes de semaforo (para que los arboles las esquiven). */
 	const TArray<FVector2D>& GetPoleSpots() const { return PoleSpots; }
@@ -49,6 +51,7 @@ public:
 
 private:
 	TArray<FVector2D> PoleSpots;
+	TArray<uint8> PoleAxes; // por poste: bit 0 = lampara del eje 0, bit 1 = eje 1
 
 	/** Estado de la fase de un eje: 0 = rojo, 1 = verde. Devuelve tambien los segundos de verde que quedan. */
 	bool IsGreen(uint8 Axis, float& OutRemaining) const;

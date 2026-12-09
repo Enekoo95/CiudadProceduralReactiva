@@ -2,8 +2,8 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
-#include "Layout/CityLayout.h"
-#include "Sidewalk/CitySidewalk.h"
+#include "CityLayout.h"
+#include "CitySidewalk.h"
 #include "Props/CityBenches.h"
 #include "Math/RandomStream.h"
 #include "CityScene.generated.h"
@@ -166,6 +166,27 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Zone", meta = (ClampMin = "1000", EditCondition = "bFitToZone"))
 	FVector2D ZoneSize = FVector2D(40000.0, 40000.0);
 
+	/** La ciudad se adapta al relieve que haya debajo (montanas, valles): calles y aceras siguen la pendiente y cada edificio se asienta sobre su zona.
+	 *  Si el suelo es llano, se genera como siempre (con las calles del grafo PCG). Con relieve las calles y aceras se dibujan con baldosas. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Terrain")
+	bool bConformToTerrain = true;
+
+	/** Separacion (cm) entre los puntos donde se mide la altura del terreno. Menor = sigue mejor el relieve, pero tarda mas. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Terrain", meta = (ClampMin = "100"))
+	float TerrainGridStep = 300.0f;
+
+	/** Cuanto (cm) quedan las calles por encima del terreno para que este no las atraviese. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Terrain", meta = (ClampMin = "0"))
+	float TerrainLift = 12.0f;
+
+	/** Grosor extra (cm) bajo calles y aceras en pendiente, para que no se vea hueco entre ellas y el terreno. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Terrain", meta = (ClampMin = "0"))
+	float TerrainFoundation = 200.0f;
+
+	/** En el editor: si modificas el terreno (esculpir el Landscape, mover una malla...) la ciudad se regenera sola y se adapta. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Terrain")
+	bool bAutoAdaptToTerrain = true;
+
 	/** Al generar, apoya la ciudad sobre el terreno/suelo que haya debajo (centro y esquinas) para adaptarse a cualquier nivel. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Zone")
 	bool bSnapToGround = true;
@@ -191,11 +212,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200", ClampMax = "2000"))
 	float StreetWidth = 900.0f;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200", ClampMax = "3000"))
-	float MinBlockSize = 1200.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "800", ClampMax = "3000", DisplayName = "Block Size X"))
+	float MinBlockSize = 1400.0f; // lado X de las manzanas (el nombre se conserva porque el grafo del widget lo usa)
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "400", ClampMax = "6000"))
-	float MaxBlockSize = 2800.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "800", ClampMax = "3000", DisplayName = "Block Size Y"))
+	float MaxBlockSize = 1400.0f; // lado Y de las manzanas
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "800", ClampMax = "3000"))
 	float TargetLotSize = 1400.0f;
@@ -221,9 +242,6 @@ public:
 	bool bUsePerlinNoise = true;
 
 	/** Lo bruscamente que cambia el tamaño de una manzana a la siguiente (bajo = gradual, alto = caotico). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "4"))
-	float BlockSizeNoiseScale = 0.6f;
-
 	/** Agrupacion de los parques (bajo = zonas grandes de parque, alto = repartidos). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Perlin", meta = (ClampMin = "0.01", ClampMax = "2"))
 	float ParkNoiseScale = 0.35f;
@@ -297,10 +315,37 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+	virtual bool ShouldTickIfViewportsOnly() const override { return true; }
 
 private:
 	void SanitizeParams();
 	void SnapToGround();
+
+	// --- Terreno ---
+	/** Mide la altura del terreno bajo la ciudad (relativa a la altura del actor). Si es llano, deja el mapa vacio. */
+	void SampleTerrain();
+	/** Altura del terreno (cm, relativa al actor) en un punto local; 0 si no hay relieve. */
+	float TerrainOffsetAt(const FVector2D& Local) const;
+	/** Altura de la calle en un punto local: terreno + TerrainLift (0 si el suelo es llano). */
+	float SurfaceZ(const FVector2D& Local) const;
+	FVector LocalSurface(const FVector2D& Local) const { return FVector(Local.X, Local.Y, SidewalkHeight + SurfaceZ(Local)); }
+	/** Como AddTiledSlab, pero cada baldosa sigue la altura y la pendiente del terreno. Top = altura de la cara de arriba sobre la calle. */
+	void AddConformSlab(UInstancedStaticMeshComponent* Target, const FVector2D& Center, const FVector2D& Size, float Top, float Thickness, float Tile) const;
+	/** Zocalo bajo un edificio para que no quede en el aire en una ladera. */
+	void AddBuildingPlinth(const FCityLot& Lot, float TopZ);
+	uint32 ComputeTerrainSignature() const;
+
+	TArray<float> TerrainGrid;
+	int32 TerrainNX = 0;
+	int32 TerrainNY = 0;
+	FVector2D TerrainStep = FVector2D::ZeroVector;
+	FVector2D TerrainHalf = FVector2D::ZeroVector;
+	bool bTerrainFlat = true;
+	uint32 LastTerrainSig = 0;
+	bool bTerrainDirty = false;
+	float TerrainTimer = 0.f;
+	float TerrainDirtyTime = 0.f;
 	void SyncFromOpenToolWidget();
 	void ClearGround(bool bAlsoPCG = true);
 

@@ -1,5 +1,5 @@
 #include "Streets/CityCrossings.h"
-#include "Sidewalk/CitySidewalk.h"
+#include "CitySidewalk.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/StaticMesh.h"
@@ -73,12 +73,25 @@ ACityCrossings::ACityCrossings()
 	}
 }
 
-void ACityCrossings::Build(const FCitySidewalkNetwork& Network, float WalkInset, float SidewalkHeight, float MarkHeight)
+void ACityCrossings::Build(const FCitySidewalkNetwork& Network, float WalkInset, float SidewalkHeight, float MarkHeight,
+	const TFunction<float(const FVector2D&)>& HeightFn)
 {
+	auto ZAt = [&HeightFn](const FVector2D& P) { return HeightFn ? HeightFn(P) : 0.f; };
+	// Inclinacion del suelo en P (para que las marcas pintadas sigan la pendiente de la calle).
+	auto TiltAt = [&HeightFn](const FVector2D& P)
+	{
+		if (!HeightFn) { return FQuat::Identity; }
+		const float D = 100.f;
+		const float DX = (HeightFn(P + FVector2D(D, 0.f)) - HeightFn(P - FVector2D(D, 0.f))) / (2.f * D);
+		const float DY = (HeightFn(P + FVector2D(0.f, D)) - HeightFn(P - FVector2D(0.f, D))) / (2.f * D);
+		return FQuat::FindBetweenNormals(FVector::UpVector, FVector(-DX, -DY, 1.f).GetSafeNormal());
+	};
+
 	Stripes->ClearInstances();
 	Underlay->ClearInstances();
 	Poles->ClearInstances();
 	PoleSpots.Reset();
+	PoleAxes.Reset();
 	LampsX->ClearInstances();
 	LampsY->ClearInstances();
 
@@ -91,6 +104,10 @@ void ACityCrossings::Build(const FCitySidewalkNetwork& Network, float WalkInset,
 	const float PoleSide = 0.5f * BandLen + 70.f;      // el poste va a un lado de la cebra (hacia dentro de la manzana, lejos de la esquina), no en su centro
 	const float PoleBack = 40.f;                      // el poste se retira un poco de la linea por la que camina la gente
 	const float PoleHeight = 330.f;
+	const float MinCrosswalkSpacing = 600.f;          // distancia minima entre dos pasos de cebra del mismo eje (6 m)
+	const float MinPoleSpacing = 250.f;               // distancia minima entre dos postes (2,5 m): solo se comparten los que casi coinciden
+
+	TArray<FVector2D> PaintedMid[2];
 
 	for (const FCitySidewalkNetwork::FCrossing& C : Crossings)
 	{
@@ -102,26 +119,38 @@ void ACityCrossings::Build(const FCitySidewalkNetwork& Network, float WalkInset,
 		const FVector2D Mid = (C.A + C.B) * 0.5f;
 		const float Yaw = FMath::RadiansToDegrees(FMath::Atan2(Dir.Y, Dir.X));
 
-		// Cebra: barras largas en el sentido del trafico (perpendiculares a la marcha del peaton) y repetidas a lo ancho de la calzada.
-		const int32 NumAcross = FMath::Max(1, FMath::FloorToInt((RoadLen - BarPitch) / BarPitch));
-		// Base de asfalto oscuro bajo la cebra (la calzada es muy clara y el blanco se perderia).
-		Underlay->AddInstance(FTransform(FRotator(0.f, Yaw, 0.f), FVector(Mid.X, Mid.Y, MarkHeight),
-			FVector((NumAcross * BarPitch + 20.f) / 100.f, (BandLen + 40.f) / 100.f, 0.04f)));
-		for (int32 K = 0; K < NumAcross; ++K)
+		// Si hay otra cebra del mismo eje a menos de MinCrosswalkSpacing (calles estrechas: las de cada lado del cruce quedan pegadas),
+		// no se pinta una segunda: se queda una sola. Los postes y lamparas se siguen colocando abajo.
+		bool bDuplicateCrosswalk = false;
+		for (const FVector2D& Other : PaintedMid[FMath::Clamp(C.Axis, 0, 1)])
 		{
-			const float Off = (K - 0.5f * (NumAcross - 1)) * BarPitch;
-			const FVector2D P = Mid + Dir * Off;
-			Stripes->AddInstance(FTransform(FRotator(0.f, Yaw + 90.f, 0.f), FVector(P.X, P.Y, MarkHeight + 3.f),
-				FVector(BandLen / 100.f, BarWidth / 100.f, 0.04f)));
+			if (FVector2D::DistSquared(Other, Mid) < MinCrosswalkSpacing * MinCrosswalkSpacing) { bDuplicateCrosswalk = true; break; }
 		}
-
-		// Linea de parada de los coches que llegan desde el interior de la calle (el lado del cruce de calles no lleva).
+		if (!bDuplicateCrosswalk)
 		{
-			const FVector2D P = Mid + C.Inward * (0.5f * BandLen + 120.f);
-			Stripes->AddInstance(FTransform(FRotator(0.f, Yaw, 0.f), FVector(P.X, P.Y, MarkHeight),
-				FVector(RoadLen * 0.92f / 100.f, 0.35f, 0.04f)));
-			Underlay->AddInstance(FTransform(FRotator(0.f, Yaw, 0.f), FVector(P.X, P.Y, MarkHeight - 3.f),
-				FVector(RoadLen * 0.94f / 100.f, 0.55f, 0.04f)));
+			PaintedMid[FMath::Clamp(C.Axis, 0, 1)].Add(Mid);
+			// Cebra: barras largas en el sentido del trafico (perpendiculares a la marcha del peaton) y repetidas a lo ancho de la calzada.
+			const int32 NumAcross = FMath::Max(1, FMath::FloorToInt((RoadLen - BarPitch) / BarPitch));
+			// Base de asfalto oscuro bajo la cebra (la calzada es muy clara y el blanco se perderia).
+			Underlay->AddInstance(FTransform(TiltAt(Mid) * FRotator(0.f, Yaw, 0.f).Quaternion(), FVector(Mid.X, Mid.Y, ZAt(Mid) + MarkHeight),
+				FVector((NumAcross * BarPitch + 20.f) / 100.f, (BandLen + 40.f) / 100.f, 0.04f)));
+			for (int32 K = 0; K < NumAcross; ++K)
+			{
+				const float Off = (K - 0.5f * (NumAcross - 1)) * BarPitch;
+				const FVector2D P = Mid + Dir * Off;
+				Stripes->AddInstance(FTransform(TiltAt(P) * FRotator(0.f, Yaw + 90.f, 0.f).Quaternion(), FVector(P.X, P.Y, ZAt(P) + MarkHeight + 3.f),
+					FVector(BandLen / 100.f, BarWidth / 100.f, 0.04f)));
+			}
+
+			// Linea de parada de los coches que llegan desde el interior de la calle (el lado del cruce de calles no lleva).
+			{
+				const FVector2D P = Mid + C.Inward * (0.5f * BandLen + 120.f);
+				Stripes->AddInstance(FTransform(TiltAt(P) * FRotator(0.f, Yaw, 0.f).Quaternion(), FVector(P.X, P.Y, ZAt(P) + MarkHeight),
+					FVector(RoadLen * 0.92f / 100.f, 0.35f, 0.04f)));
+				Underlay->AddInstance(FTransform(TiltAt(P) * FRotator(0.f, Yaw, 0.f).Quaternion(), FVector(P.X, P.Y, ZAt(P) + MarkHeight - 3.f),
+					FVector(RoadLen * 0.94f / 100.f, 0.55f, 0.04f)));
+			}
+
 		}
 
 		// Semaforo peatonal en cada extremo, en la acera.
@@ -132,12 +161,32 @@ void ACityCrossings::Build(const FCitySidewalkNetwork& Network, float WalkInset,
 			const FVector2D ToRoad = (EndIdx == 0) ? Dir : -Dir;
 			// Junto al borde de la cebra, del lado de dentro de la manzana, lejos de la esquina.
 			const FVector2D P = End - ToRoad * PoleBack + C.Inward * PoleSide;
-			PoleSpots.Add(P);
-			Poles->AddInstance(FTransform(FRotator::ZeroRotator, FVector(P.X, P.Y, SidewalkHeight + PoleHeight * 0.5f),
-				FVector(0.15f, 0.15f, PoleHeight / 100.f)));
 			UInstancedStaticMeshComponent* Lamps = (C.Axis == 1) ? LampsX.Get() : LampsY.Get();
-			Lamps->AddInstance(FTransform(FRotator(0.f, Yaw, 0.f), FVector(P.X, P.Y, SidewalkHeight + PoleHeight + 25.f),
-				FVector(0.3f, 0.3f, 0.5f)));
+
+			// Si ya hay un poste muy cerca (aceras cortas, esquinas, calles estrechas) no se pone otro: se comparte,
+			// y solo se le añade la lampara de este cruce si ese eje aun no la tiene (cada cruce necesita su propio color).
+			int32 Existing = INDEX_NONE;
+			for (int32 I = 0; I < PoleSpots.Num(); ++I)
+			{
+				if (FVector2D::DistSquared(PoleSpots[I], P) < MinPoleSpacing * MinPoleSpacing) { Existing = I; break; }
+			}
+			if (Existing == INDEX_NONE)
+			{
+				Existing = PoleSpots.Add(P);
+				PoleAxes.Add(0);
+				Poles->AddInstance(FTransform(FRotator::ZeroRotator, FVector(P.X, P.Y, ZAt(P) + SidewalkHeight + PoleHeight * 0.5f),
+					FVector(0.15f, 0.15f, PoleHeight / 100.f)));
+			}
+			const int32 AxisBit = 1 << FMath::Clamp(C.Axis, 0, 1);
+			if (!(PoleAxes[Existing] & AxisBit))
+			{
+				PoleAxes[Existing] |= AxisBit;
+				const FVector2D LampPos = PoleSpots[Existing];
+				// Con dos lamparas en un poste, cada una se adelanta un poco hacia su cruce para que no se solapen.
+				const FVector2D Shift = (PoleAxes[Existing] == 3) ? ToRoad * 25.f : FVector2D::ZeroVector;
+				Lamps->AddInstance(FTransform(FRotator(0.f, Yaw, 0.f), FVector(LampPos.X + Shift.X, LampPos.Y + Shift.Y, ZAt(LampPos) + SidewalkHeight + PoleHeight + 25.f),
+					FVector(0.3f, 0.3f, 0.5f)));
+			}
 		}
 	}
 
