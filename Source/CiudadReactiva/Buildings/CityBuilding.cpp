@@ -1,7 +1,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 
-#include "CityBuilding.h"
+#include "Buildings/CityBuilding.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -226,11 +226,15 @@ FCityMeshFit ACityBuilding::ComputeMeshFit(UStaticMesh* InMesh, const FVector& T
 
 	Fit.Scale = FVector(Uniform);
 	Fit.Rot = FRotator(0.f, Yaw, 0.f);
-	// Centro de la base de la malla en su espacio local -> al origen del actor.
-	const FVector BaseCenter(Bounds.Origin.X, Bounds.Origin.Y, Bounds.Origin.Z - Ext.Z);
-	// Se hunde un poco la base en el suelo (equivale a subir el suelo) para que nunca quede flotando.
-	const float GroundEmbed = 40.f;
-	Fit.Location = -Fit.Rot.RotateVector(BaseCenter * Fit.Scale) - FVector(0.f, 0.f, GroundEmbed);
+	// Las mallas de CARLA tienen el origen (Z=0) a la altura de la puerta/planta baja y llevan cimientos por debajo
+	// (la caja empieza en Z negativa). Se coloca ese Z=0 sobre la acera: el actor ya esta a la altura de la acera,
+	// asi la puerta queda justo donde esperan los ciudadanos y los cimientos quedan enterrados.
+	// Si la malla no contiene su Z=0 (origen en la base, sin cimientos), se apoya la base en la acera.
+	const float MinZ = Bounds.Origin.Z - Ext.Z;
+	const float MaxZ = Bounds.Origin.Z + Ext.Z;
+	const float AnchorZ = (MinZ < -1.f && MaxZ > 1.f) ? 0.f : MinZ;
+	const FVector Anchor(Bounds.Origin.X, Bounds.Origin.Y, AnchorZ);
+	Fit.Location = -Fit.Rot.RotateVector(Anchor * Fit.Scale);
 	Fit.HalfDepth = Ext.X * Uniform;
 	Fit.bValid = true;
 	return Fit;

@@ -28,6 +28,9 @@ public:
 	/** Posiciones locales de los postes de semaforo (para que los arboles las esquiven). */
 	const TArray<FVector2D>& GetPoleSpots() const { return PoleSpots; }
 
+	/** Poste de semaforo mas cercano a una posicion del mundo (para que el peaton lo mire). */
+	bool GetNearestPoleWorld(const FVector& WorldPos, float MaxDist, FVector& OutPole) const;
+
 	/** Verdadero si un peaton que cruza en el eje Axis (1 = X, 2 = Y) y tarda CrossSeconds puede salir ahora. */
 	bool CanCross(uint8 Axis, float CrossSeconds) const;
 

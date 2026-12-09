@@ -2,8 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
-#include "CityLayout.h"
-#include "CitySidewalk.h"
+#include "Layout/CityLayout.h"
+#include "Sidewalk/CitySidewalk.h"
+#include "Props/CityBenches.h"
+#include "Math/RandomStream.h"
 #include "CityScene.generated.h"
 
 class ACityBuilding;
@@ -102,6 +104,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets", meta = (ClampMin = "100"))
 	float TreeSpacing = 500.0f;
 
+	/** Probabilidad (0-1) de que un ciudadano, al salir del trabajo, pare a otra cosa antes de volver a casa: sentarse en un banco o visitar a un vecino. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
+	float ParkVisitChance = 0.4f;
+
+	/** Fraccion de ciudadanos sin trabajo que van a sentarse a un banco del parque (0-1). El resto de tipos: ver VisitorFraction. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
+	float ParkGoerFraction = 0.2f;
+
+	/** Fraccion de ciudadanos sin trabajo que pasan el dia visitando a un vecino (0-1). El resto trabaja. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
+	float VisitorFraction = 0.15f;
+
 	/** Pone bancos en el borde de los parques. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Assets")
 	bool bSpawnBenches = true;
@@ -158,7 +172,7 @@ public:
 
 	/** Maximo de actores ACityBuilding (los necesarios para ciudadanos). El resto de edificios solo son instancias, sin actor. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Performance", meta = (ClampMin = "2", ClampMax = "5000"))
-	int32 MaxBuildingActors = 300;
+	int32 MaxBuildingActors = 1200;
 
 	/** Maximo de baldosas de suelo (calles + aceras): si hace falta se agrandan las baldosas. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Performance", meta = (ClampMin = "1000", ClampMax = "200000"))
@@ -227,12 +241,21 @@ public:
 	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
 	float WorkRatio = 0.3f;
 
+	/** Fraccion de las casas que tienen un ciudadano que sale a la calle (0-1): a mas casas, mas gente. */
+	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
+	float CitizenFraction = 0.6f;
+
+	/** Tope de ciudadanos (cada uno es un personaje con IA: miles ralentizan el juego). */
 	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "0"))
-	int32 MaxCitizens = 8;
+	int32 MaxCitizens = 400;
 
 	/** Cada casa elige su trabajo al azar entre los N edificios de trabajo mas cercanos (asi nadie cruza una ciudad enorme). */
 	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "1", ClampMax = "50"))
-	int32 NearestWorkChoices = 4;
+	int32 NearestWorkChoices = 10;
+
+	/** Probabilidad (0-1) de que el destino del dia (trabajo o casa de un vecino) sea cualquiera de la ciudad y no uno de los mas cercanos. */
+	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
+	float FarTripChance = 0.15f;
 
 	/** Distancia (cm) desde el borde de la manzana a la linea por la que caminan los ciudadanos. */
 	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "20", ClampMax = "300"))
@@ -293,9 +316,20 @@ private:
 	void RebuildStreets();
 	void BuildTrees(const FTransform& SceneTransform);
 	void BuildBenches(const FTransform& SceneTransform);
+	const FCityBenchSpot* PickBench(const FVector& NearLocation, const FTransform& SceneTransform, FRandomStream& Rng) const;
+	static FCityLot MakeBenchLot(const FCityBenchSpot& Bench);
+	/** Anade al final de una ruta por la acera el rodeo hasta el punto delante del banco. */
+	static void AppendBenchApproach(TArray<FVector2D>& Route, TArray<uint8>& Axis, const FCityBenchSpot& Bench);
+	bool BuildParkGoerRoute(const FCityLot& HomeLot, const FVector& HomeLocation, const FTransform& SceneTransform, FRandomStream& Rng,
+		TArray<FVector>& OutRoute, TArray<uint8>& OutAxis, FVector& OutFacing) const;
+	void SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, const FCityLot& WorkLot, const FVector& WorkLocation,
+		const TArray<ACityBuilding*>& Homes, ACityBuilding* OwnHome, const FTransform& SceneTransform, FRandomStream& Rng);
 
 	/** Posiciones locales de los bancos; BuildTrees no planta arboles cerca. */
 	TArray<FVector2D> BenchSpots;
+
+	/** Bancos con su orientacion y parque: los ciudadanos que visitan el parque van a uno de ellos. */
+	TArray<FCityBenchSpot> BenchList;
 
 	/** Bancos y postes de semaforo: BuildTrees no planta arboles cerca. */
 	TArray<FVector2D> TreeAvoidSpots;

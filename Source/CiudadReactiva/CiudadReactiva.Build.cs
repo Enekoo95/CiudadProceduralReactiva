@@ -7,6 +7,9 @@ public class CiudadReactiva : ModuleRules
 	public CiudadReactiva(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+
+		// Los includes llevan la carpeta: "Scene/CityScene.h", "People/CityPerson.h"...
+		PublicIncludePaths.Add(ModuleDirectory);
 	
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "AIModule", "NavigationSystem", "GameplayTasks", "EnekoMartinTools", "PCG", "UMG", "Slate", "SlateCore"});
 

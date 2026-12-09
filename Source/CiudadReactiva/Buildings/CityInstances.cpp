@@ -1,6 +1,6 @@
-#include "CityInstances.h"
+#include "Buildings/CityInstances.h"
 
-#include "CityBuilding.h"
+#include "Buildings/CityBuilding.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/StaticMesh.h"

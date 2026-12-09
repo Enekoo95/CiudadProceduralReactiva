@@ -25,11 +25,22 @@ public:
 	void SetRoute(ACityBuilding* InHome, ACityBuilding* InWork, ACityClock* InClock, const TArray<FVector>& InRouteToWork,
 		const TArray<uint8>& InCrossAxis, ACityCrossings* InCrossings);
 
+	/** Rutina extra: al salir del trabajo va a un banco (se sienta) o a casa de un vecino (entra) y vuelve a casa tras StayHours horas del reloj. */
+	void SetParkVisit(const TArray<FVector>& InToPark, const TArray<uint8>& InAxisToPark,
+		const TArray<FVector>& InParkToHome, const TArray<uint8>& InAxisParkToHome, const FVector& InFacing, float InStayHours, bool bInStopIsBuilding = false);
+
+	/** Persona sin trabajo que va a sentarse a un banco: la ruta (casa -> delante del banco) se pasa a SetRoute con Work = Home. */
+	void SetParkGoer(const FVector& InFacing);
+
+	/** Cambia el horario: llega al destino a ArriveHour y sale de el a LeaveHour (horas del reloj). Llamar despues de SetRoute. */
+	void SetSchedule(float ArriveHour, float LeaveHour, bool bCanBeLate);
+
 	virtual void Tick(float DeltaTime) override;
 
 protected:
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 	/** cm/s. 260 = paso ligero (la animacion de andar del Manny esta hecha para ~150; sube/baja WalkAnimSpeed si patinan los pies). Cada persona varia +-15%. */
 	UPROPERTY(EditAnywhere, Category = "Person")
@@ -63,6 +74,34 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Person|Mesh")
 	TObjectPtr<UAnimSequence> WalkAnim;
 
+	/** Animacion de correr (MF_Unarmed_Jog_Fwd). Si no existe en el proyecto, corre con la de andar acelerada. */
+	UPROPERTY(EditAnywhere, Category = "Person|Mesh")
+	TObjectPtr<UAnimSequence> JogAnim;
+
+	/** Animacion de estar sentado (opcional). Si no existe, se sienta bajando el mesh con la pose de reposo. */
+	UPROPERTY(EditAnywhere, Category = "Person|Mesh")
+	TObjectPtr<UAnimSequence> SitAnim;
+
+	/** Velocidad (cm/s) a la que la animacion de correr se ve natural a velocidad 1. */
+	UPROPERTY(EditAnywhere, Category = "Person|Mesh", meta = (ClampMin = "10"))
+	float JogAnimSpeed = 375.0f;
+
+	/** Cuanto se baja el mesh al sentarse si no hay animacion de sentado (cm). */
+	UPROPERTY(EditAnywhere, Category = "Person|Mesh")
+	float SitDrop = 28.0f;
+
+	/** Multiplicador de velocidad al correr (cuando llega tarde al trabajo). */
+	UPROPERTY(EditAnywhere, Category = "Person", meta = (ClampMin = "1"))
+	float RunSpeedFactor = 2.0f;
+
+	/** Probabilidad de que hoy salga tarde de casa (y tenga que correr). */
+	UPROPERTY(EditAnywhere, Category = "Clock", meta = (ClampMin = "0", ClampMax = "1"))
+	float LateChance = 0.25f;
+
+	/** Distancia (cm) a la que empieza a rodear a una persona parada. */
+	UPROPERTY(EditAnywhere, Category = "Person", meta = (ClampMin = "0"))
+	float AvoidDistance = 200.0f;
+
 	/** Velocidad (cm/s) a la que la animacion de caminar se ve natural a velocidad 1. */
 	UPROPERTY(EditAnywhere, Category = "Person|Mesh", meta = (ClampMin = "10"))
 	float WalkAnimSpeed = 200.0f;
@@ -76,10 +115,28 @@ protected:
 	float CommuteMargin = 1.15f;
 
 private:
+	enum class EPlace : uint8 { Home, Work, Park };
+
 	void AnimateWalk();
+	void UpdateRunning();
+	void FaceTowards(const FVector& WorldPoint, float DeltaTime);
+	FVector AvoidPeople(const FVector& Dir, const FVector& Goal) const;
+	void SitDown();
+	void StandUp();
+	bool IsStill() const;
 	void ApplyEngineMesh();
-	bool bPlayingWalk = false;
-	void BeginTrip(bool bToWork);
+	int32 AnimState = -1; // 0 reposo, 1 andar, 2 correr, 3 sentado
+	bool bRunning = false;
+	bool bMayRun = true;        // solo los que van a trabajar corren cuando llegan tarde
+	bool bWorkIsPark = false;
+	bool bStopIsBuilding = false; // la parada extra es la casa de un vecino (entra) y no un banco (se sienta)   // su destino diario es un banco, no un edificio
+	float TravelHours = 0.5f;   // horas de reloj que tarda en llegar al destino
+	bool bSitting = false;
+	FVector SitStandPos = FVector::ZeroVector;
+	float JogSpeedValue = 0.f;
+	float RunSpeedValue = 0.f;
+	static TArray<ACityPerson*> AllPeople;
+	void BeginTrip(EPlace Dest);
 	void Arrive();
 
 	UPROPERTY(Transient)
@@ -106,7 +163,20 @@ private:
 	int32 WaypointIndex = 0;
 
 	bool bInside = true;          // dentro de un edificio (oculta)
-	bool bHeadingToWork = false;  // ultimo destino pedido
+	EPlace Target = EPlace::Home;     // ultimo destino pedido
+	EPlace LastPlace = EPlace::Home;  // ultimo sitio al que llego
+
+	// Visita al parque (opcional)
+	bool bVisitsPark = false;
+	bool bAtPark = false;      // ya esta en su banco
+	bool bParkDone = false;    // hoy ya ha ido
+	float ParkStayHours = 2.f;
+	float ParkArrivalHour = 0.f;
+	FVector ParkFacing = FVector::ForwardVector;
+	TArray<FVector> RouteToPark;
+	TArray<FVector> RouteParkToHome;
+	TArray<uint8> CrossAxisToPark;
+	TArray<uint8> CrossAxisParkToHome;
 	float MyWorkStart = 8.0f;
 	float MyWorkEnd = 17.0f;
 

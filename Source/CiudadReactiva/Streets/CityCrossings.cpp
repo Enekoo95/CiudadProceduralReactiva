@@ -1,5 +1,5 @@
-#include "CityCrossings.h"
-#include "CitySidewalk.h"
+#include "Streets/CityCrossings.h"
+#include "Sidewalk/CitySidewalk.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/StaticMesh.h"
@@ -164,6 +164,25 @@ bool ACityCrossings::IsGreen(uint8 Axis, float& OutRemaining) const
 	}
 	OutRemaining = 0.f;
 	return false;
+}
+
+bool ACityCrossings::GetNearestPoleWorld(const FVector& WorldPos, float MaxDist, FVector& OutPole) const
+{
+	const FTransform T = GetActorTransform();
+	float Best = FMath::Square(MaxDist);
+	bool bFound = false;
+	for (const FVector2D& P : PoleSpots)
+	{
+		const FVector W = T.TransformPosition(FVector(P.X, P.Y, 0.f));
+		const float D = FVector::DistSquared2D(W, WorldPos);
+		if (D < Best)
+		{
+			Best = D;
+			OutPole = W;
+			bFound = true;
+		}
+	}
+	return bFound;
 }
 
 bool ACityCrossings::CanCross(uint8 Axis, float CrossSeconds) const

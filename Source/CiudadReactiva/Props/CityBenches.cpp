@@ -1,6 +1,6 @@
-#include "CityBenches.h"
+#include "Props/CityBenches.h"
 
-#include "CityLayout.h"
+#include "Layout/CityLayout.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/StaticMesh.h"
@@ -98,7 +98,11 @@ int32 ACityBenches::Build(const FCityLayout& Layout, int32 Seed, float SidewalkH
 				const float T = -Usable * 0.5f + Step * (i + 0.5f) + Rng.FRandRange(-0.1f, 0.1f) * Step;
 				const FVector2D P = S.Mid + S.Along * T + S.Inward * EdgeOffset;
 				AddBench(FVector(P.X, P.Y, SidewalkHeight), Yaw);
-				Spots.Add(P);
+				FCityBenchSpot& Spot = Spots.AddDefaulted_GetRef();
+				Spot.Pos = P;
+				Spot.Inward = S.Inward;
+				Spot.BlockX = Block.X;
+				Spot.BlockY = Block.Y;
 				++Count;
 			}
 		}
