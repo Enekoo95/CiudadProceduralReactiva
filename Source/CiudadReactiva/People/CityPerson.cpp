@@ -41,7 +41,14 @@ ACityPerson::ACityPerson()
 	static ConstructorHelpers::FObjectFinderOptional<UAnimSequence> MannyWalk(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Fwd.MF_Unarmed_Walk_Fwd"));
 	// Opcionales: si no estan en el proyecto simplemente no se usan.
 	JogAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Fwd.MF_Unarmed_Jog_Fwd"), nullptr, LOAD_Quiet | LOAD_NoWarn);
-	SitAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Sit_Idle.MM_Sit_Idle"), nullptr, LOAD_Quiet | LOAD_NoWarn);
+	// Sentarse (hechas en Blender, SourceArt/Animations/Sit): transicion, bucle sentado y levantarse.
+	SitAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Sit_Idle_Relaxed.MM_Sit_Idle_Relaxed"), nullptr, LOAD_Quiet | LOAD_NoWarn);
+	if (!SitAnim)
+	{
+		SitAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Sit_Idle.MM_Sit_Idle"), nullptr, LOAD_Quiet | LOAD_NoWarn);
+	}
+	SitDownAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Sit_Down.MM_Sit_Down"), nullptr, LOAD_Quiet | LOAD_NoWarn);
+	StandUpAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Stand_Up.MM_Stand_Up"), nullptr, LOAD_Quiet | LOAD_NoWarn);
 	PersonMesh = MannyMesh.Get();
 	IdleAnim = MannyIdle.Get();
 	WalkAnim = MannyWalk.Get();
@@ -76,17 +83,14 @@ void ACityPerson::AnimateWalk()
 		return;
 	}
 
-	int32 Wanted = 0;
-	UAnimSequence* Anim = IdleAnim ? IdleAnim.Get() : WalkAnim.Get();
 	if (bSitting)
 	{
-		Wanted = 3;
-		if (SitAnim)
-		{
-			Anim = SitAnim.Get();
-		}
+		return; // UpdateSit elige las animaciones de sentarse
 	}
-	else if (GetVelocity().Size2D() > 20.f && WalkAnim)
+
+	int32 Wanted = 0;
+	UAnimSequence* Anim = IdleAnim ? IdleAnim.Get() : WalkAnim.Get();
+	if (GetVelocity().Size2D() > 20.f && WalkAnim)
 	{
 		if (bRunning && JogAnim)
 		{
@@ -212,26 +216,126 @@ FVector ACityPerson::AvoidPeople(const FVector& Dir, const FVector& Goal) const
 	return (Dir + Right * FMath::Clamp(Push, -1.5f, 1.5f)).GetSafeNormal();
 }
 
-void ACityPerson::SitDown()
+void ACityPerson::SitDown(const FVector& StandSpot)
 {
 	if (bSitting)
 	{
 		return;
 	}
-	// Se acerca al asiento: el banco esta justo detras de ParkFacing a 70 cm del punto de espera.
-	SitStandPos = GetActorLocation();
+	// La ruta acaba BenchApproachDistance delante del asiento. Ya sin colision, da un paso atras hasta SitStandDistance
+	// mientras se gira hacia el parque (el banco a la espalda); despues se sienta con MM_Sit_Down.
+	const FVector Seat = StandSpot - ParkFacing * BenchApproachDistance;
+	SitStandPos = FVector(Seat.X, Seat.Y, GetActorLocation().Z) + ParkFacing * SitStandDistance;
 	bSitting = true;
 	GetCharacterMovement()->StopMovementImmediately();
 	GetCharacterMovement()->DisableMovement();
-	SetActorLocation(SitStandPos - ParkFacing * 70.f + FVector(0.f, 0.f, 0.f));
-	SetActorRotation(FRotator(0.f, ParkFacing.Rotation().Yaw, 0.f));
 	SetActorEnableCollision(false);
+	SitTurnFrom = GetActorLocation();
+	SitYawFrom = GetActorRotation().Yaw;
+	SitPhase = ESitPhase::Turning;
+	SitTimer = 0.f;
+	SitPhaseLength = SitTurnTime;
+	PlaySitAnim(IdleAnim ? IdleAnim.Get() : nullptr, true, 4);
+	UE_LOG(LogTemp, Verbose, TEXT("CityPerson %s: llega a su banco en %s"), *GetName(), *SitStandPos.ToCompactString());
+}
+
+void ACityPerson::PlaySitAnim(UAnimSequence* Anim, bool bLoop, int32 State)
+{
+	USkeletalMeshComponent* Sk = GetMesh();
+	if (!Sk || !Anim)
+	{
+		return;
+	}
+	Sk->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+	Sk->PlayAnimation(Anim, bLoop);
+	Sk->SetPlayRate(1.f);
+	AnimState = State;
+}
+
+void ACityPerson::SetSitLift(float Alpha)
+{
 	if (GetMesh())
 	{
-		// Con animacion de sentado, solo un poco arriba para que la pelvis no se hunda en el asiento; sin ella, se baja el mesh.
+		// Con animacion de sentado, un poco arriba para que la pelvis no se hunda en el asiento; sin ella, se baja el mesh.
 		const float Lift = SitAnim ? 3.f : -SitDrop;
-		GetMesh()->SetRelativeLocation(FVector(0.f, 0.f, -GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + Lift));
+		GetMesh()->SetRelativeLocation(FVector(0.f, 0.f, -GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + Lift * Alpha));
 	}
+}
+
+void ACityPerson::UpdateSit(float DeltaTime)
+{
+	SitTimer += DeltaTime;
+	const float Alpha = FMath::Clamp(SitTimer / FMath::Max(SitPhaseLength, 0.01f), 0.f, 1.f);
+	const FVector Seat = SitStandPos - ParkFacing * SitStandDistance;
+	const float FacingYaw = ParkFacing.Rotation().Yaw;
+
+	switch (SitPhase)
+	{
+	case ESitPhase::Turning:
+	{
+		// Pasos cortos hasta el punto exacto y giro hasta dar la espalda al banco.
+		const float E = FMath::SmoothStep(0.f, 1.f, Alpha);
+		SetActorLocation(FMath::Lerp(SitTurnFrom, SitStandPos, E));
+		SetActorRotation(FRotator(0.f, SitYawFrom + FMath::FindDeltaAngleDegrees(SitYawFrom, FacingYaw) * E, 0.f));
+		if (Alpha >= 1.f)
+		{
+			// MM_Sit_Down tiene la raiz en el asiento y empieza de pie SitStandDistance por delante: el actor pasa al asiento sin salto visible.
+			SetActorLocation(Seat);
+			SetActorRotation(FRotator(0.f, FacingYaw, 0.f));
+			SitTimer = 0.f;
+			if (SitDownAnim)
+			{
+				SitPhase = ESitPhase::SittingDown;
+				SitPhaseLength = SitDownAnim->GetPlayLength();
+				PlaySitAnim(SitDownAnim.Get(), false, 5);
+			}
+			else
+			{
+				SitPhase = ESitPhase::Seated;
+				SetSitLift(1.f);
+				PlaySitAnim(SitAnim ? SitAnim.Get() : IdleAnim.Get(), true, 3);
+			}
+		}
+		break;
+	}
+	case ESitPhase::SittingDown:
+		SetSitLift(FMath::SmoothStep(0.5f, 1.f, Alpha)); // el ajuste de altura solo cuenta cuando ya apoya en el asiento
+		if (Alpha >= 1.f)
+		{
+			SitPhase = ESitPhase::Seated;
+			SitTimer = 0.f;
+			SetSitLift(1.f);
+			PlaySitAnim(SitAnim ? SitAnim.Get() : IdleAnim.Get(), true, 3);
+		}
+		break;
+	case ESitPhase::StandingUp:
+		SetSitLift(1.f - FMath::SmoothStep(0.f, 0.5f, Alpha));
+		if (Alpha >= 1.f)
+		{
+			StandUp();
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+void ACityPerson::StartStandUp()
+{
+	if (!bSitting || SitPhase == ESitPhase::StandingUp)
+	{
+		return;
+	}
+	if (!StandUpAnim || SitPhase == ESitPhase::Turning)
+	{
+		StandUp(); // aun no se habia sentado, o no hay animacion: se levanta de golpe
+		return;
+	}
+	SitPhase = ESitPhase::StandingUp;
+	UE_LOG(LogTemp, Verbose, TEXT("CityPerson %s: se levanta del banco"), *GetName());
+	SitTimer = 0.f;
+	SitPhaseLength = StandUpAnim->GetPlayLength();
+	PlaySitAnim(StandUpAnim.Get(), false, 6);
 }
 
 void ACityPerson::StandUp()
@@ -240,14 +344,15 @@ void ACityPerson::StandUp()
 	{
 		return;
 	}
+	// MM_Stand_Up acaba de pie SitStandDistance delante del asiento: justo en SitStandPos.
 	bSitting = false;
+	SitPhase = ESitPhase::None;
 	SetActorLocation(SitStandPos);
 	SetActorEnableCollision(true);
 	GetCharacterMovement()->SetMovementMode(MOVE_Walking);
-	if (GetMesh())
-	{
-		GetMesh()->SetRelativeLocation(FVector(0.f, 0.f, -GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
-	}
+	SetSitLift(0.f);
+	AnimState = -1; // AnimateWalk vuelve a elegir reposo/andar
+	AnimateWalk();
 }
 
 void ACityPerson::BeginPlay()
@@ -366,6 +471,7 @@ void ACityPerson::SetParkVisit(const TArray<FVector>& InToPark, const TArray<uin
 void ACityPerson::BeginTrip(EPlace Dest)
 {
 	StandUp();
+	UE_LOG(LogTemp, Verbose, TEXT("DBGSIT %s BeginTrip %d park=%d"), *GetName(), (int32)Dest, bWorkIsPark ? 1 : 0);
 	Target = Dest;
 	bAtPark = false;
 	if (Dest == EPlace::Work)
@@ -435,7 +541,10 @@ void ACityPerson::BeginTrip(EPlace Dest)
 
 void ACityPerson::Arrive()
 {
+	UE_LOG(LogTemp, Verbose, TEXT("DBGSIT %s Arrive target=%d park=%d"), *GetName(), (int32)Target, bWorkIsPark ? 1 : 0);
 	LastPlace = Target;
+	// Punto exacto donde acaba la ruta (delante del banco): se llega con cierto margen y se corrige al sentarse.
+	const FVector RouteEnd = (CurrentRoute && CurrentRoute->Num() > 0) ? CurrentRoute->Last() : GetActorLocation();
 	CurrentRoute = nullptr;
 	CurrentAxis = nullptr;
 	bRunning = false;
@@ -443,7 +552,7 @@ void ACityPerson::Arrive()
 
 	if (Target == EPlace::Work && bWorkIsPark)
 	{
-		SitDown(); // su destino es un banco: se sienta y se queda hasta la hora de volver
+		SitDown(RouteEnd); // su destino es un banco: se sienta y se queda hasta la hora de volver
 		return;
 	}
 
@@ -453,7 +562,7 @@ void ACityPerson::Arrive()
 		ParkArrivalHour = Clock ? Clock->getHour() : 0.f;
 		if (!bStopIsBuilding)
 		{
-			SitDown(); // se sienta en su banco, mirando al parque
+			SitDown(RouteEnd); // se sienta en su banco, mirando al parque
 			return;
 		}
 		// Casa de un vecino: entra y sale pasado su rato (cae al codigo de entrar en un edificio).
@@ -493,9 +602,20 @@ void ACityPerson::Tick(float DeltaTime)
 			Desired = EPlace::Park; // acaba de salir del trabajo
 		}
 	}
+	if (bSitting)
+	{
+		UpdateSit(DeltaTime);
+	}
 	if (Desired != Target)
 	{
-		BeginTrip(Desired);
+		if (bSitting)
+		{
+			StartStandUp(); // primero se levanta (MM_Stand_Up); cuando acaba, sale en el siguiente tick
+		}
+		else
+		{
+			BeginTrip(Desired);
+		}
 	}
 
 	if (bSitting || bInside || !CurrentRoute || !CurrentRoute->IsValidIndex(WaypointIndex))

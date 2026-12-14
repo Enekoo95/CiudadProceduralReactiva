@@ -656,6 +656,7 @@ void ACityScene::BuildBenches(const FTransform& SceneTransform)
 {
 	BenchSpots.Reset();
 	BenchList.Reset();
+	BenchUse.Reset();
 	UWorld* World = GetWorld();
 	if (!World || !bSpawnBenches)
 	{
@@ -679,6 +680,7 @@ void ACityScene::BuildBenches(const FTransform& SceneTransform)
 	// Dejamos libres las esquinas: ahi estan los pasos de cebra y los semaforos.
 	Benches->Build(Layout, Seed, SidewalkHeight, BenchSpacing, BenchEdgeOffset, 500.f, [this](const FVector2D& P) { return SurfaceZ(P); });
 	BenchList = Benches->GetSpots();
+	BenchUse.Init(0, BenchList.Num());
 	for (const FCityBenchSpot& Spot : BenchList)
 	{
 		BenchSpots.Add(Spot.Pos);
@@ -1010,13 +1012,17 @@ static float ParkStayHours(FRandomStream& Rng)
 	return 0.33f + FMath::Square(Rng.FRand()) * 1.7f;
 }
 
-const FCityBenchSpot* ACityScene::PickBench(const FVector& NearLocation, const FTransform& SceneTransform, FRandomStream& Rng) const
+bool ACityScene::PickBench(const FVector& NearLocation, const FTransform& SceneTransform, FRandomStream& Rng, FCityBenchSpot& OutSeat) const
 {
 	if (BenchList.IsEmpty())
 	{
-		return nullptr;
+		return false;
 	}
-	// Un banco al azar entre los 4 mas cercanos.
+	if (BenchUse.Num() != BenchList.Num())
+	{
+		BenchUse.Init(0, BenchList.Num());
+	}
+	// Entre los 4 bancos mas cercanos, el que tiene menos gente asignada (empates al azar).
 	TArray<int32> Order;
 	for (int32 I = 0; I < BenchList.Num(); ++I) { Order.Add(I); }
 	Order.Sort([&](int32 A, int32 B)
@@ -1025,7 +1031,34 @@ const FCityBenchSpot* ACityScene::PickBench(const FVector& NearLocation, const F
 		const FVector PB = SceneTransform.TransformPosition(FVector(BenchList[B].Pos.X, BenchList[B].Pos.Y, 0.f));
 		return FVector::DistSquared2D(PA, NearLocation) < FVector::DistSquared2D(PB, NearLocation);
 	});
-	return &BenchList[Order[Rng.RandRange(0, FMath::Min(3, Order.Num() - 1))]];
+	const int32 NumNear = FMath::Min(4, Order.Num());
+	int32 MinUse = MAX_int32;
+	for (int32 I = 0; I < NumNear; ++I)
+	{
+		MinUse = FMath::Min(MinUse, BenchUse[Order[I]]);
+	}
+	TArray<int32> Candidates;
+	for (int32 I = 0; I < NumNear; ++I)
+	{
+		if (BenchUse[Order[I]] == MinUse)
+		{
+			Candidates.Add(Order[I]);
+		}
+	}
+	const int32 Index = Candidates[Rng.RandRange(0, Candidates.Num() - 1)];
+
+	// Plaza dentro del banco (el asiento mide 180 cm): centro, izquierda, derecha... asi no se sientan unos encima de otros.
+	const int32 Seats = FMath::Clamp(SeatsPerBench, 1, 3);
+	const int32 Slot = BenchUse[Index] % Seats;
+	BenchUse[Index]++;
+	static const float Offsets3[] = { 0.f, -55.f, 55.f };
+	static const float Offsets2[] = { -40.f, 40.f };
+	const float Offset = (Seats == 3) ? Offsets3[Slot] : (Seats == 2 ? Offsets2[Slot] : 0.f);
+
+	OutSeat = BenchList[Index];
+	const FVector2D Along(-OutSeat.Inward.Y, OutSeat.Inward.X);
+	OutSeat.Pos += Along * Offset;
+	return true;
 }
 
 FCityLot ACityScene::MakeBenchLot(const FCityBenchSpot& Bench)
@@ -1044,19 +1077,20 @@ void ACityScene::AppendBenchApproach(TArray<FVector2D>& Route, TArray<uint8>& Ax
 	// Desde la acera del parque hasta delante del banco, rodeandolo (el banco esta entre la acera y el punto donde se queda).
 	const FVector2D Along(-Bench.Inward.Y, Bench.Inward.X);
 	Route.Add(Route.Last() + Along * 140.f);
-	Route.Add(Bench.Pos + Along * 140.f + Bench.Inward * 70.f);
-	Route.Add(Bench.Pos + Bench.Inward * 70.f);
+	Route.Add(Bench.Pos + Along * 140.f + Bench.Inward * ACityPerson::BenchApproachDistance);
+	Route.Add(Bench.Pos + Bench.Inward * ACityPerson::BenchApproachDistance);
 	Axis.Add(0); Axis.Add(0); Axis.Add(0);
 }
 
 bool ACityScene::BuildParkGoerRoute(const FCityLot& HomeLot, const FVector& HomeLocation, const FTransform& SceneTransform, FRandomStream& Rng,
 	TArray<FVector>& OutRoute, TArray<uint8>& OutAxis, FVector& OutFacing) const
 {
-	const FCityBenchSpot* Bench = PickBench(HomeLocation, SceneTransform, Rng);
-	if (!Bench)
+	FCityBenchSpot Seat;
+	if (!PickBench(HomeLocation, SceneTransform, Rng, Seat))
 	{
 		return false;
 	}
+	const FCityBenchSpot* Bench = &Seat;
 	TArray<FVector2D> Path;
 	if (!Sidewalks.FindRoute(HomeLot, MakeBenchLot(*Bench), Path, &OutAxis) || Path.IsEmpty())
 	{
@@ -1072,23 +1106,23 @@ bool ACityScene::BuildParkGoerRoute(const FCityLot& HomeLot, const FVector& Home
 	return true;
 }
 
-void ACityScene::SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, const FCityLot& WorkLot, const FVector& WorkLocation,
+bool ACityScene::SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, const FCityLot& WorkLot, const FVector& WorkLocation,
 	const TArray<ACityBuilding*>& Homes, ACityBuilding* OwnHome, const FTransform& SceneTransform, FRandomStream& Rng)
 {
 	if (!Person || Rng.FRand() >= ParkVisitChance)
 	{
-		return;
+		return false;
 	}
 
 	// Al salir del trabajo: visitar a un vecino (casa cercana al trabajo) o sentarse en un banco.
-	const bool bFriend = BenchList.IsEmpty() || Rng.FRand() < 0.4f;
+	const bool bFriend = BenchList.IsEmpty() || Rng.FRand() >= AfterWorkBenchChance;
 	if (bFriend)
 	{
 		TArray<ACityBuilding*> Candidates = Homes;
 		Candidates.Remove(OwnHome);
 		if (Candidates.IsEmpty())
 		{
-			return;
+			return false;
 		}
 		Candidates.Sort([&WorkLocation](const ACityBuilding& A, const ACityBuilding& B)
 		{
@@ -1101,7 +1135,7 @@ void ACityScene::SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, co
 		if (!FriendLot || !Sidewalks.FindRoute(WorkLot, Layout.Lots[*FriendLot], ToFriend, &AxisToFriend)
 			|| !Sidewalks.FindRoute(Layout.Lots[*FriendLot], HomeLot, ToHome, &AxisToHome) || ToFriend.IsEmpty() || ToHome.IsEmpty())
 		{
-			return;
+			return false;
 		}
 		auto ToWorldF = [&](const TArray<FVector2D>& In)
 		{
@@ -1113,10 +1147,14 @@ void ACityScene::SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, co
 			return Out;
 		};
 		Person->SetParkVisit(ToWorldF(ToFriend), AxisToFriend, ToWorldF(ToHome), AxisToHome, FVector::ForwardVector, Rng.FRandRange(1.f, 3.f), true);
-		return;
+		return false;
 	}
 
-	const FCityBenchSpot& Bench = *PickBench(WorkLocation, SceneTransform, Rng);
+	FCityBenchSpot Bench;
+	if (!PickBench(WorkLocation, SceneTransform, Rng, Bench))
+	{
+		return false;
+	}
 	const FCityLot ParkLot = MakeBenchLot(Bench);
 
 	TArray<FVector2D> ToPark, ToHome;
@@ -1124,7 +1162,7 @@ void ACityScene::SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, co
 	if (!Sidewalks.FindRoute(WorkLot, ParkLot, ToPark, &AxisToPark) || !Sidewalks.FindRoute(ParkLot, HomeLot, ToHome, &AxisToHome)
 		|| ToPark.IsEmpty() || ToHome.IsEmpty())
 	{
-		return;
+		return false;
 	}
 
 	AppendBenchApproach(ToPark, AxisToPark, Bench);
@@ -1147,6 +1185,7 @@ void ACityScene::SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, co
 	};
 	const FVector FacingWorld = SceneTransform.TransformVector(FVector(Bench.Inward.X, Bench.Inward.Y, 0.f));
 	Person->SetParkVisit(ToWorld(ToPark), AxisToPark, ToWorld(Back), AxisBack, FacingWorld, ParkStayHours(Rng));
+	return true;
 }
 
 void ACityScene::StartScene()
@@ -1205,6 +1244,8 @@ void ACityScene::StartScene()
 
 	// Red de aceras de la ciudad: las rutas van de fachada a fachada por las aceras y solo cruzan la calle por las esquinas.
 	const FTransform SceneTransform(GetActorRotation(), GetActorLocation(), FVector::OneVector);
+	int32 NumParkGoers = 0;
+	int32 NumAfterWorkSitters = 0;
 
 	for (int32 I = 0; I < NumCitizens; ++I)
 	{
@@ -1233,6 +1274,7 @@ void ACityScene::StartScene()
 					Goer->SetParkGoer(Facing);
 					Goer->SetSchedule(Arrive, Arrive + ParkStayHours(Rng), false);
 					SpawnedPeople.Add(Goer);
+					++NumParkGoers;
 				}
 				continue;
 			}
@@ -1282,10 +1324,16 @@ void ACityScene::StartScene()
 			}
 			else
 			{
-				SetupAfterWork(Person, Layout.Lots[*HomeLot], Layout.Lots[*WorkLot], Work->GetActorLocation(), Homes, Home, SceneTransform, Rng);
+				if (SetupAfterWork(Person, Layout.Lots[*HomeLot], Layout.Lots[*WorkLot], Work->GetActorLocation(), Homes, Home, SceneTransform, Rng))
+				{
+					++NumAfterWorkSitters;
+				}
 			}
 			SpawnedPeople.Add(Person);
 		}
 	}
+
+	UE_LOG(LogTemp, Display, TEXT("CityScene: %d ciudadanos, %d pasan el dia en un banco, %d se sientan al salir del trabajo (%d bancos)."),
+		SpawnedPeople.Num(), NumParkGoers, NumAfterWorkSitters, BenchList.Num());
 
 }

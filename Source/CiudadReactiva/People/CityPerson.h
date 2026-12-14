@@ -18,6 +18,11 @@ class CIUDADREACTIVA_API ACityPerson : public ACharacter
 	GENERATED_BODY()
 
 public:
+	/** Distancia (cm) delante del asiento a la que se para antes de sentarse: la pelvis de pie del primer frame de MM_Sit_Down. */
+	static constexpr float SitStandDistance = 40.0f;
+	/** Distancia (cm) delante del asiento a la que acaba la ruta: deja la capsula libre del banco (el asiento sobresale 25 cm). */
+	static constexpr float BenchApproachDistance = 70.0f;
+
 
 	ACityPerson();
 
@@ -82,6 +87,18 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Person|Mesh")
 	TObjectPtr<UAnimSequence> SitAnim;
 
+	/** Transicion de pie -> sentado (MM_Sit_Down, hecha en Blender). Empieza de pie SitStandDistance delante del asiento. */
+	UPROPERTY(EditAnywhere, Category = "Person|Mesh")
+	TObjectPtr<UAnimSequence> SitDownAnim;
+
+	/** Transicion sentado -> de pie (MM_Stand_Up). Acaba de pie SitStandDistance delante del asiento. */
+	UPROPERTY(EditAnywhere, Category = "Person|Mesh")
+	TObjectPtr<UAnimSequence> StandUpAnim;
+
+	/** Segundos que tarda en girarse hacia el parque delante del banco antes de sentarse. */
+	UPROPERTY(EditAnywhere, Category = "Person|Mesh", meta = (ClampMin = "0.05"))
+	float SitTurnTime = 0.7f;
+
 	/** Velocidad (cm/s) a la que la animacion de correr se ve natural a velocidad 1. */
 	UPROPERTY(EditAnywhere, Category = "Person|Mesh", meta = (ClampMin = "10"))
 	float JogAnimSpeed = 375.0f;
@@ -121,7 +138,7 @@ private:
 	void UpdateRunning();
 	void FaceTowards(const FVector& WorldPoint, float DeltaTime);
 	FVector AvoidPeople(const FVector& Dir, const FVector& Goal) const;
-	void SitDown();
+	void SitDown(const FVector& StandSpot);
 	void StandUp();
 	bool IsStill() const;
 	void ApplyEngineMesh();
@@ -133,6 +150,17 @@ private:
 	float TravelHours = 0.5f;   // horas de reloj que tarda en llegar al destino
 	bool bSitting = false;
 	FVector SitStandPos = FVector::ZeroVector;
+	// Fases de sentarse: girarse delante del banco, sentarse, sentado, levantarse.
+	enum class ESitPhase : uint8 { None, Turning, SittingDown, Seated, StandingUp };
+	ESitPhase SitPhase = ESitPhase::None;
+	float SitTimer = 0.f;
+	float SitPhaseLength = 0.f;
+	FVector SitTurnFrom = FVector::ZeroVector;
+	float SitYawFrom = 0.f;
+	void UpdateSit(float DeltaTime);
+	void StartStandUp();
+	void PlaySitAnim(UAnimSequence* Anim, bool bLoop, int32 State);
+	void SetSitLift(float Alpha);
 	float JogSpeedValue = 0.f;
 	float RunSpeedValue = 0.f;
 	static TArray<ACityPerson*> AllPeople;

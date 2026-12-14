@@ -106,11 +106,19 @@ public:
 
 	/** Probabilidad (0-1) de que un ciudadano, al salir del trabajo, pare a otra cosa antes de volver a casa: sentarse en un banco o visitar a un vecino. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
-	float ParkVisitChance = 0.4f;
+	float ParkVisitChance = 0.6f;
+
+	/** De los que paran al salir del trabajo, fraccion que va a sentarse a un banco (0-1); el resto visita a un vecino. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
+	float AfterWorkBenchChance = 0.75f;
 
 	/** Fraccion de ciudadanos sin trabajo que van a sentarse a un banco del parque (0-1). El resto de tipos: ver VisitorFraction. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
-	float ParkGoerFraction = 0.2f;
+	float ParkGoerFraction = 0.35f;
+
+	/** Plazas por banco: cada persona elige el banco con menos gente entre los mas cercanos y se sienta en una plaza libre. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "1", ClampMax = "3"))
+	int32 SeatsPerBench = 3;
 
 	/** Fraccion de ciudadanos sin trabajo que pasan el dia visitando a un vecino (0-1). El resto trabaja. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
@@ -361,13 +369,15 @@ private:
 	void RebuildStreets();
 	void BuildTrees(const FTransform& SceneTransform);
 	void BuildBenches(const FTransform& SceneTransform);
-	const FCityBenchSpot* PickBench(const FVector& NearLocation, const FTransform& SceneTransform, FRandomStream& Rng) const;
+	/** Elige banco (el menos usado entre los cercanos) y plaza dentro de el. OutSeat es el banco con Pos desplazada a esa plaza. */
+	bool PickBench(const FVector& NearLocation, const FTransform& SceneTransform, FRandomStream& Rng, FCityBenchSpot& OutSeat) const;
 	static FCityLot MakeBenchLot(const FCityBenchSpot& Bench);
 	/** Anade al final de una ruta por la acera el rodeo hasta el punto delante del banco. */
 	static void AppendBenchApproach(TArray<FVector2D>& Route, TArray<uint8>& Axis, const FCityBenchSpot& Bench);
 	bool BuildParkGoerRoute(const FCityLot& HomeLot, const FVector& HomeLocation, const FTransform& SceneTransform, FRandomStream& Rng,
 		TArray<FVector>& OutRoute, TArray<uint8>& OutAxis, FVector& OutFacing) const;
-	void SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, const FCityLot& WorkLot, const FVector& WorkLocation,
+	/** Devuelve true si la persona ira a sentarse a un banco al salir del trabajo. */
+	bool SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, const FCityLot& WorkLot, const FVector& WorkLocation,
 		const TArray<ACityBuilding*>& Homes, ACityBuilding* OwnHome, const FTransform& SceneTransform, FRandomStream& Rng);
 
 	/** Posiciones locales de los bancos; BuildTrees no planta arboles cerca. */
@@ -375,6 +385,9 @@ private:
 
 	/** Bancos con su orientacion y parque: los ciudadanos que visitan el parque van a uno de ellos. */
 	TArray<FCityBenchSpot> BenchList;
+
+	/** Personas asignadas a cada banco (mismo indice que BenchList). Reparte a la gente entre bancos y plazas. */
+	mutable TArray<int32> BenchUse;
 
 	/** Bancos y postes de semaforo: BuildTrees no planta arboles cerca. */
 	TArray<FVector2D> TreeAvoidSpots;
