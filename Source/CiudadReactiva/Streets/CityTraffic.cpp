@@ -97,6 +97,10 @@ int32 ACityTraffic::ChooseHeading(int32 IX, int32 IY, int32 HeadingIn, const FSl
 			if (H == (N.In ^ 1)) { continue; }
 			const int32 X = N.X + DX[H], Y = N.Y + DY[H];
 			if (X < 0 || Y < 0 || X >= NX || Y >= NY) { continue; }
+			// Solo por calles que existen (entre manzanas unidas no hay calle).
+			const bool bOpen = H == 0 ? HasSegment(0, N.Y, N.X) : H == 1 ? HasSegment(0, N.Y, N.X - 1)
+				: H == 2 ? HasSegment(1, N.X, N.Y) : HasSegment(1, N.X, N.Y - 1);
+			if (!bOpen) { continue; }
 			const int32 First = N.First < 0 ? H : N.First;
 			if (Fallback < 0) { Fallback = First; }
 			if (N.X == EX && N.Y == EY && H == GoalHeading) { return First; }
@@ -160,7 +164,7 @@ void ACityTraffic::StepCar(int32 Index, float Dt)
 	{
 		// Semaforo (misma fase que el de peatones de ese eje)
 		const float StopD = Best - (StreetW * 0.5f + Cfg.EndGap + CarLen * 0.5f);
-		const bool bGreen = !Crossings.IsValid() || Crossings->IsGreenForCars(C.Axis == 0 ? 1 : 2);
+		const bool bGreen = !Crossings.IsValid() || !HasCrossStreet(C.Axis, C.Street, Next) || Crossings->IsGreenForCars(C.Axis == 0 ? 1 : 2);
 		if (!bGreen && StopD > -30.f)
 		{
 			const float BrakeDist = C.Speed * C.Speed / (2.f * Brake);
