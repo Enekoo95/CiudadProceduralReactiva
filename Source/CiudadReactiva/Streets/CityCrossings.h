@@ -33,6 +33,9 @@ public:
 	/** Poste de semaforo mas cercano a una posicion del mundo (para que el peaton lo mire). */
 	bool GetNearestPoleWorld(const FVector& WorldPos, float MaxDist, FVector& OutPole) const;
 
+	/** Verdadero si el semaforo de los coches que circulan en el eje Axis (1 = X, 2 = Y) esta en verde (coincide con la fase peatonal de ese eje). */
+	bool IsGreenForCars(uint8 Axis) const { float R = 0.f; return IsGreen(Axis, R); }
+
 	/** Verdadero si un peaton que cruza en el eje Axis (1 = X, 2 = Y) y tarda CrossSeconds puede salir ahora. */
 	bool CanCross(uint8 Axis, float CrossSeconds) const;
 

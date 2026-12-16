@@ -6,6 +6,7 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Streets/CityCrossings.h"
+#include "Streets/CityTraffic.h"
 #include "AIController.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -41,14 +42,8 @@ ACityPerson::ACityPerson()
 	static ConstructorHelpers::FObjectFinderOptional<UAnimSequence> MannyWalk(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Fwd.MF_Unarmed_Walk_Fwd"));
 	// Opcionales: si no estan en el proyecto simplemente no se usan.
 	JogAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Fwd.MF_Unarmed_Jog_Fwd"), nullptr, LOAD_Quiet | LOAD_NoWarn);
-	// Sentarse (hechas en Blender, SourceArt/Animations/Sit): transicion, bucle sentado y levantarse.
-	SitAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Sit_Idle_Relaxed.MM_Sit_Idle_Relaxed"), nullptr, LOAD_Quiet | LOAD_NoWarn);
-	if (!SitAnim)
-	{
-		SitAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Sit_Idle.MM_Sit_Idle"), nullptr, LOAD_Quiet | LOAD_NoWarn);
-	}
-	SitDownAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Sit_Down.MM_Sit_Down"), nullptr, LOAD_Quiet | LOAD_NoWarn);
-	StandUpAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Stand_Up.MM_Stand_Up"), nullptr, LOAD_Quiet | LOAD_NoWarn);
+	// Sentado: solo la de la Free Animation Library (copiada al esqueleto del proyecto). Sin transiciones: se sienta y se levanta directamente.
+	SitAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Sit_Library.MM_Sit_Library"), nullptr, LOAD_Quiet | LOAD_NoWarn);
 	PersonMesh = MannyMesh.Get();
 	IdleAnim = MannyIdle.Get();
 	WalkAnim = MannyWalk.Get();
@@ -257,7 +252,7 @@ void ACityPerson::SetSitLift(float Alpha)
 	if (GetMesh())
 	{
 		// Con animacion de sentado, un poco arriba para que la pelvis no se hunda en el asiento; sin ella, se baja el mesh.
-		const float Lift = SitAnim ? 3.f : -SitDrop;
+		const float Lift = SitAnim ? SitLift : -SitDrop;
 		GetMesh()->SetRelativeLocation(FVector(0.f, 0.f, -GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + Lift * Alpha));
 	}
 }
@@ -470,6 +465,11 @@ void ACityPerson::SetParkVisit(const TArray<FVector>& InToPark, const TArray<uin
 
 void ACityPerson::BeginTrip(EPlace Dest)
 {
+	if (DrivePhase == EDrive::Driving)
+	{
+		return; // va dentro del coche: el cambio de planes espera a que aparque
+	}
+	DrivePhase = EDrive::None;
 	StandUp();
 	UE_LOG(LogTemp, Verbose, TEXT("DBGSIT %s BeginTrip %d park=%d"), *GetName(), (int32)Dest, bWorkIsPark ? 1 : 0);
 	Target = Dest;
@@ -510,6 +510,28 @@ void ACityPerson::BeginTrip(EPlace Dest)
 	bCrossCommitted = false;
 	StuckTimer = 0.f;
 
+	// Conductor: ida al trabajo y vuelta del trabajo a casa en coche (sale del edificio, anda hasta el coche y se sube).
+	const bool bCarTrip = CarId >= 0 && Traffic.IsValid() && bInside && !bSkipCarOnce
+		&& (Dest == EPlace::Work || (Dest == EPlace::Home && LastPlace == EPlace::Work));
+	bSkipCarOnce = false;
+	if (bCarTrip)
+	{
+		DriveDestDoor = Route.Last();
+		DriveRoute = { Route[0], Traffic->GetCarDoorWorld(CarId) };
+		DriveAxis = { 0 };
+		CurrentRoute = &DriveRoute;
+		CurrentAxis = &DriveAxis;
+		DrivePhase = EDrive::WalkToCar;
+		SetActorLocation(Route[0] + FVector(0.f, 0.f, 100.f));
+		SetActorHiddenInGame(false);
+		SetActorEnableCollision(true);
+		bInside = false;
+		WaypointIndex = 1;
+		LastPos = GetActorLocation();
+		UpdateRunning();
+		return;
+	}
+
 	if (bInside)
 	{
 		// Sale del edificio por la fachada.
@@ -541,6 +563,33 @@ void ACityPerson::BeginTrip(EPlace Dest)
 
 void ACityPerson::Arrive()
 {
+	if (DrivePhase == EDrive::WalkToCar)
+	{
+		// Junto al coche: se sube (desaparece) y el trafico lo lleva hasta una plaza cerca del destino.
+		CurrentRoute = nullptr;
+		CurrentAxis = nullptr;
+		bRunning = false;
+		GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
+		bInside = true;
+		SetActorHiddenInGame(true);
+		SetActorEnableCollision(false);
+		if (Traffic.IsValid() && Traffic->StartDrive(CarId, DriveDestDoor, this))
+		{
+			DrivePhase = EDrive::Driving;
+			return;
+		}
+		// No hay plaza libre: va andando desde casa como siempre.
+		DrivePhase = EDrive::None;
+		bSkipCarOnce = true;
+		const EPlace Dest = Target;
+		Target = LastPlace;
+		BeginTrip(Dest);
+		return;
+	}
+	if (DrivePhase == EDrive::WalkFromCar)
+	{
+		DrivePhase = EDrive::None; // ya en la puerta: entra como siempre
+	}
 	UE_LOG(LogTemp, Verbose, TEXT("DBGSIT %s Arrive target=%d park=%d"), *GetName(), (int32)Target, bWorkIsPark ? 1 : 0);
 	LastPlace = Target;
 	// Punto exacto donde acaba la ruta (delante del banco): se llega con cierto margen y se corrige al sentarse.
@@ -677,4 +726,33 @@ void ACityPerson::Tick(float DeltaTime)
 		LastPos = GetActorLocation();
 		StuckTimer = 0.f;
 	}
+}
+
+void ACityPerson::SetCar(ACityTraffic* InTraffic, int32 InCarId)
+{
+	Traffic = InTraffic;
+	CarId = InTraffic ? InCarId : -1;
+	DrivePhase = EDrive::None;
+}
+
+void ACityPerson::OnCarParked(const FVector& DoorWorld)
+{
+	if (DrivePhase != EDrive::Driving)
+	{
+		return;
+	}
+	DrivePhase = EDrive::WalkFromCar;
+	DriveRoute = { DoorWorld, DriveDestDoor };
+	DriveAxis = { 0 };
+	CurrentRoute = &DriveRoute;
+	CurrentAxis = &DriveAxis;
+	SetActorLocation(DoorWorld + FVector(0.f, 0.f, 100.f));
+	SetActorHiddenInGame(false);
+	SetActorEnableCollision(true);
+	bInside = false;
+	bCrossCommitted = true;
+	WaypointIndex = 1;
+	StuckTimer = 0.f;
+	LastPos = GetActorLocation();
+	UpdateRunning();
 }

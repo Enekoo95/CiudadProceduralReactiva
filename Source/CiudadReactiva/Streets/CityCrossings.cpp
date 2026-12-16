@@ -1,5 +1,5 @@
 #include "Streets/CityCrossings.h"
-#include "CitySidewalk.h"
+#include "Sidewalk/CitySidewalk.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/StaticMesh.h"

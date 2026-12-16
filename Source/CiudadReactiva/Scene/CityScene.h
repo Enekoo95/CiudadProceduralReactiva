@@ -2,9 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
-#include "CityLayout.h"
-#include "CitySidewalk.h"
+#include "Layout/CityLayout.h"
+#include "Sidewalk/CitySidewalk.h"
 #include "Props/CityBenches.h"
+#include "Streets/CityTraffic.h"
 #include "Math/RandomStream.h"
 #include "CityScene.generated.h"
 
@@ -106,19 +107,11 @@ public:
 
 	/** Probabilidad (0-1) de que un ciudadano, al salir del trabajo, pare a otra cosa antes de volver a casa: sentarse en un banco o visitar a un vecino. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
-	float ParkVisitChance = 0.6f;
-
-	/** De los que paran al salir del trabajo, fraccion que va a sentarse a un banco (0-1); el resto visita a un vecino. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
-	float AfterWorkBenchChance = 0.75f;
+	float ParkVisitChance = 0.4f;
 
 	/** Fraccion de ciudadanos sin trabajo que van a sentarse a un banco del parque (0-1). El resto de tipos: ver VisitorFraction. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
-	float ParkGoerFraction = 0.35f;
-
-	/** Plazas por banco: cada persona elige el banco con menos gente entre los mas cercanos y se sienta en una plaza libre. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "1", ClampMax = "3"))
-	int32 SeatsPerBench = 3;
+	float ParkGoerFraction = 0.2f;
 
 	/** Fraccion de ciudadanos sin trabajo que pasan el dia visitando a un vecino (0-1). El resto trabaja. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
@@ -217,8 +210,8 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "1", ClampMax = "40"))
 	int32 BlocksY = 6;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "200", ClampMax = "2000"))
-	float StreetWidth = 900.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "1000", ClampMax = "2000"))
+	float StreetWidth = 1400.0f; // minimo 10 m: 2 m de plazas a cada lado + un carril de 3 m por sentido
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Layout", meta = (ClampMin = "800", ClampMax = "3000", DisplayName = "Block Size X"))
 	float MinBlockSize = 1400.0f; // lado X de las manzanas (el nombre se conserva porque el grafo del widget lo usa)
@@ -286,6 +279,36 @@ public:
 	/** Distancia (cm) desde el borde de la manzana a la linea por la que caminan los ciudadanos. */
 	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "20", ClampMax = "300"))
 	float SidewalkWalkInset = 60.0f;
+
+	// ---- Trafico ----
+	/** Pinta las marcas viales blancas: separacion de sentidos, discontinuas entre carriles, continuas en bordes y antes de los cruces. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Traffic")
+	bool bLaneMarkings = true;
+
+	/** Fraccion de los trabajadores que tienen coche: andan hasta el, conducen hasta una plaza junto al trabajo y vuelven igual.
+	 *  Solo se mueven los coches con conductor; el resto estan aparcados. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Traffic", meta = (ClampMin = "0", ClampMax = "1"))
+	float DriverRatio = 0.35f;
+
+	/** Carriles maximos por sentido. El numero real sale del ancho de la calle (StreetWidth / (2 * ancho de carril)). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Traffic", meta = (ClampMin = "1", ClampMax = "5"))
+	int32 MaxLanesPerDirection = 3;
+
+	/** Ancho de carril deseado (cm). Con calles de 14 m (2 m de plazas a cada lado) salen 2 carriles por sentido. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Traffic", meta = (ClampMin = "200", ClampMax = "600"))
+	float LaneWidth = 300.0f;
+
+	/** Aparcamiento en cordon (plazas en linea de 6 m) a ambos lados de todas las calles, entre la calzada y la acera (banda de 2 m). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Traffic")
+	bool bStreetParking = true;
+
+	/** Fraccion de plazas ocupadas por coches aparcados que no son de nadie (decorado, nunca se mueven). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Traffic", meta = (ClampMin = "0", ClampMax = "1"))
+	float ParkedCarRatio = 0.4f;
+
+	/** Velocidad maxima de los coches (cm/s; 1200 = 43 km/h). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Traffic", meta = (ClampMin = "200", ClampMax = "3000"))
+	float CarMaxSpeed = 1200.0f;
 
 	/** Altura (cm sobre la calzada, z=0) de las marcas de pasos de cebra y lineas de parada. Subela si no se ven (la calle PCG puede quedar por encima). */
 	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "1", ClampMax = "100"))
@@ -369,15 +392,13 @@ private:
 	void RebuildStreets();
 	void BuildTrees(const FTransform& SceneTransform);
 	void BuildBenches(const FTransform& SceneTransform);
-	/** Elige banco (el menos usado entre los cercanos) y plaza dentro de el. OutSeat es el banco con Pos desplazada a esa plaza. */
-	bool PickBench(const FVector& NearLocation, const FTransform& SceneTransform, FRandomStream& Rng, FCityBenchSpot& OutSeat) const;
+	const FCityBenchSpot* PickBench(const FVector& NearLocation, const FTransform& SceneTransform, FRandomStream& Rng) const;
 	static FCityLot MakeBenchLot(const FCityBenchSpot& Bench);
 	/** Anade al final de una ruta por la acera el rodeo hasta el punto delante del banco. */
 	static void AppendBenchApproach(TArray<FVector2D>& Route, TArray<uint8>& Axis, const FCityBenchSpot& Bench);
 	bool BuildParkGoerRoute(const FCityLot& HomeLot, const FVector& HomeLocation, const FTransform& SceneTransform, FRandomStream& Rng,
 		TArray<FVector>& OutRoute, TArray<uint8>& OutAxis, FVector& OutFacing) const;
-	/** Devuelve true si la persona ira a sentarse a un banco al salir del trabajo. */
-	bool SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, const FCityLot& WorkLot, const FVector& WorkLocation,
+	void SetupAfterWork(ACityPerson* Person, const FCityLot& HomeLot, const FCityLot& WorkLot, const FVector& WorkLocation,
 		const TArray<ACityBuilding*>& Homes, ACityBuilding* OwnHome, const FTransform& SceneTransform, FRandomStream& Rng);
 
 	/** Posiciones locales de los bancos; BuildTrees no planta arboles cerca. */
@@ -385,9 +406,6 @@ private:
 
 	/** Bancos con su orientacion y parque: los ciudadanos que visitan el parque van a uno de ellos. */
 	TArray<FCityBenchSpot> BenchList;
-
-	/** Personas asignadas a cada banco (mismo indice que BenchList). Reparte a la gente entre bancos y plazas. */
-	mutable TArray<int32> BenchUse;
 
 	/** Bancos y postes de semaforo: BuildTrees no planta arboles cerca. */
 	TArray<FVector2D> TreeAvoidSpots;
@@ -428,4 +446,8 @@ private:
 	/** Cebras y semaforos. */
 	UPROPERTY(Transient)
 	TObjectPtr<ACityCrossings> Crossings;
+
+	/** Carriles, plazas y coches. */
+	UPROPERTY(Transient)
+	TObjectPtr<ACityTraffic> Traffic;
 };

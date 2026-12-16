@@ -9,6 +9,7 @@
 class ACityBuilding;
 class ACityClock;
 class ACityCrossings;
+class ACityTraffic;
 class USkeletalMesh;
 class UAnimSequence;
 
@@ -39,6 +40,14 @@ public:
 
 	/** Cambia el horario: llega al destino a ArriveHour y sale de el a LeaveHour (horas del reloj). Llamar despues de SetRoute. */
 	void SetSchedule(float ArriveHour, float LeaveHour, bool bCanBeLate);
+
+	/** Le da un coche (aparcado cerca de casa): ira en coche al trabajo y volvera en coche. */
+	void SetCar(ACityTraffic* InTraffic, int32 InCarId);
+
+	/** Lo llama el trafico cuando el coche aparca junto al destino: se baja en DoorWorld (acera) y camina hasta la puerta. */
+	void OnCarParked(const FVector& DoorWorld);
+
+	bool IsDriver() const { return CarId >= 0; }
 
 	virtual void Tick(float DeltaTime) override;
 
@@ -102,6 +111,10 @@ protected:
 	/** Velocidad (cm/s) a la que la animacion de correr se ve natural a velocidad 1. */
 	UPROPERTY(EditAnywhere, Category = "Person|Mesh", meta = (ClampMin = "10"))
 	float JogAnimSpeed = 375.0f;
+
+	/** Cuanto se sube el mesh al sentarse con animacion de sentado (cm). 0 = la raiz de la animacion queda a la altura del asiento. */
+	UPROPERTY(EditAnywhere, Category = "Person|Mesh")
+	float SitLift = 0.0f;
 
 	/** Cuanto se baja el mesh al sentarse si no hay animacion de sentado (cm). */
 	UPROPERTY(EditAnywhere, Category = "Person|Mesh")
@@ -207,6 +220,16 @@ private:
 	TArray<uint8> CrossAxisParkToHome;
 	float MyWorkStart = 8.0f;
 	float MyWorkEnd = 17.0f;
+
+	// Coche (opcional): andar hasta el coche -> conducir (oculto) -> bajarse y andar hasta la puerta.
+	enum class EDrive : uint8 { None, WalkToCar, Driving, WalkFromCar };
+	EDrive DrivePhase = EDrive::None;
+	TWeakObjectPtr<ACityTraffic> Traffic;
+	int32 CarId = -1;
+	TArray<FVector> DriveRoute;
+	TArray<uint8> DriveAxis;
+	FVector DriveDestDoor = FVector::ZeroVector;
+	bool bSkipCarOnce = false;
 
 	FVector LastPos = FVector::ZeroVector;
 	float StuckTimer = 0.0f;
