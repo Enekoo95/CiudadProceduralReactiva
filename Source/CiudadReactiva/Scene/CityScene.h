@@ -43,9 +43,15 @@ public:
 	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "0", ClampMax = "1"))
 	float CitizenFraction = 0.6f;
 
+	/** Personas en cada casa con gente: un numero al azar entre Min y Max (cada una con su trabajo, horario y ruta). */
+	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "1", ClampMax = "10"))
+	int32 MinCitizensPerHome = 2;
+	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "1", ClampMax = "10"))
+	int32 MaxCitizensPerHome = 5;
+
 	/** Tope de ciudadanos (cada uno es un personaje con IA: miles ralentizan el juego). */
 	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "0"))
-	int32 MaxCitizens = 400;
+	int32 MaxCitizens = 1200;
 
 	/** Cada casa elige su trabajo al azar entre los N edificios de trabajo mas cercanos (asi nadie cruza una ciudad enorme). */
 	UPROPERTY(EditAnywhere, Category = "City|People", meta = (ClampMin = "1", ClampMax = "50"))

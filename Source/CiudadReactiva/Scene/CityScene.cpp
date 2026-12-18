@@ -214,14 +214,26 @@ void ACityScene::StartScene()
 	Clock->Tags.Add(GetOwnTag());
 	Clock->Configure(DayDuration, StartHour);
 
-	const int32 NumCitizens = FMath::Min(FMath::CeilToInt(Homes.Num() * CitizenFraction), MaxCitizens);
+	// Entre MinCitizensPerHome y MaxCitizensPerHome personas en cada casa con gente (cada una con su propio trabajo y horario).
+	TArray<ACityBuilding*> Residents;
+	{
+		const int32 InhabitedHomes = FMath::Clamp(FMath::CeilToInt(Homes.Num() * CitizenFraction), 0, Homes.Num());
+		const int32 MinPer = FMath::Max(1, MinCitizensPerHome);
+		const int32 MaxPer = FMath::Max(MinPer, MaxCitizensPerHome);
+		for (int32 H = 0; H < InhabitedHomes && Residents.Num() < MaxCitizens; ++H)
+		{
+			const int32 Count = Rng.RandRange(MinPer, MaxPer);
+			for (int32 K = 0; K < Count && Residents.Num() < MaxCitizens; ++K) { Residents.Add(Homes[H]); }
+		}
+	}
+	const int32 NumCitizens = Residents.Num();
 
 	// Red de aceras de la ciudad: las rutas van de fachada a fachada por las aceras y solo cruzan la calle por las esquinas.
 	const FTransform SceneTransform(GetActorRotation(), GetActorLocation(), FVector::OneVector);
 
 	for (int32 I = 0; I < NumCitizens; ++I)
 	{
-		ACityBuilding* Home = Homes[I];
+		ACityBuilding* Home = Residents[I];
 		const int32* HomeLot = BuildingToLot.Find(Home);
 		if (!HomeLot)
 		{

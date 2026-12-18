@@ -48,6 +48,8 @@ public:
 	void OnCarParked(const FVector& DoorWorld);
 
 	bool IsDriver() const { return CarId >= 0; }
+	/** Va sentado conduciendo (no es un peaton para los coches). */
+	bool IsDrivingCar() const { return DrivePhase == EDrive::Driving; }
 
 	virtual void Tick(float DeltaTime) override;
 
@@ -103,6 +105,20 @@ protected:
 	/** Transicion sentado -> de pie (MM_Stand_Up). Acaba de pie SitStandDistance delante del asiento. */
 	UPROPERTY(EditAnywhere, Category = "Person|Mesh")
 	TObjectPtr<UAnimSequence> StandUpAnim;
+
+	/** Subirse al coche (AS_Car_Driver_GetIn de la Free Animation Library copiada al esqueleto del proyecto). Al bajarse se reproduce al reves. */
+	UPROPERTY(EditAnywhere, Category = "Person|Anim")
+	TObjectPtr<UAnimSequence> CarGetInAnim;
+
+	/** Altura (cm) de la cadera sobre el suelo al acabar CarGetInAnim. La animacion es de un vehiculo alto: se baja al personaje
+	 *  lo necesario para que la cadera quede en el asiento de cada coche y no asome por el techo. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Car")
+	float CarAnimSeatHeight = 119.0f;
+
+	/** Donde empieza la animacion respecto al coche (cm, ejes del coche: X al morro, Y a la derecha). Al acabar, la animacion lo
+	 *  lleva ~2 m a su derecha y 0,5 m atras: el asiento del conductor. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "City|Car")
+	FVector CarAnimStartOffset = FVector(31.f, -233.f, 0.f);
 
 	/** Segundos que tarda en girarse hacia el parque delante del banco antes de sentarse. */
 	UPROPERTY(EditAnywhere, Category = "Person|Mesh", meta = (ClampMin = "0.05"))
@@ -222,7 +238,26 @@ private:
 	float MyWorkEnd = 17.0f;
 
 	// Coche (opcional): andar hasta el coche -> conducir (oculto) -> bajarse y andar hasta la puerta.
-	enum class EDrive : uint8 { None, WalkToCar, Driving, WalkFromCar };
+	enum class EDrive : uint8 { None, WalkToCar, GettingIn, Driving, GettingOut, WalkFromCar };
+	float CarAnimTimer = 0.f;
+	void StartCarAnim(bool bGetIn, const FVector& DoorWorld, float Yaw);
+	void UpdateCarAnim(float DeltaTime);
+	void PlayCarClip(bool bGetIn);
+	/** Conduciendo: sentado en el asiento del coche, viaja con el. */
+	void UpdateDriveSeat();
+	/** Cuanto hay que bajar al personaje para que la cadera quede en el asiento de su coche. */
+	float ComputeSeatDrop() const;
+	bool bCarClipForward = true;
+	float CarSeatDrop = 0.f;
+	float LaneOffset = 0.f;         // desplazamiento propio (cm) respecto al centro de la acera
+	bool bCarAligning = false;      // ultimos pasos y giro hacia la puerta antes de subir
+	float CarAlignTime = 0.f;
+	float CarAlignDuration = 0.5f;
+	FVector CarAlignFrom = FVector::ZeroVector;
+	FVector CarAlignTo = FVector::ZeroVector;
+	float CarAlignFromYaw = 0.f;
+	float CarAlignToYaw = 0.f;
+	bool BuildCarAccessRoute(TArray<FVector>& OutPath, float& OutYaw) const;
 	EDrive DrivePhase = EDrive::None;
 	TWeakObjectPtr<ACityTraffic> Traffic;
 	int32 CarId = -1;

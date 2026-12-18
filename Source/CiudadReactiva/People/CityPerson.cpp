@@ -44,6 +44,7 @@ ACityPerson::ACityPerson()
 	JogAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_Fwd.MF_Unarmed_Jog_Fwd"), nullptr, LOAD_Quiet | LOAD_NoWarn);
 	// Sentado: solo la de la Free Animation Library (copiada al esqueleto del proyecto). Sin transiciones: se sienta y se levanta directamente.
 	SitAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Sit/MM_Sit_Library.MM_Sit_Library"), nullptr, LOAD_Quiet | LOAD_NoWarn);
+	CarGetInAnim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Car/MM_Car_GetIn.MM_Car_GetIn"), nullptr, LOAD_Quiet | LOAD_NoWarn);
 	PersonMesh = MannyMesh.Get();
 	IdleAnim = MannyIdle.Get();
 	WalkAnim = MannyWalk.Get();
@@ -81,6 +82,10 @@ void ACityPerson::AnimateWalk()
 	if (bSitting)
 	{
 		return; // UpdateSit elige las animaciones de sentarse
+	}
+	if (DrivePhase == EDrive::GettingIn || DrivePhase == EDrive::GettingOut || (DrivePhase == EDrive::Driving && !IsHidden()))
+	{
+		return; // subiendo, bajando o sentado en el coche: la postura la lleva UpdateCarAnim / UpdateDriveSeat
 	}
 
 	int32 Wanted = 0;
@@ -373,6 +378,12 @@ void ACityPerson::SetRoute(ACityBuilding* InHome, ACityBuilding* InWork, ACityCl
 	Work = InWork;
 	Clock = InClock;
 	Crossings = InCrossings;
+	{
+		// Franja propia en la acera: entre 1,2 m a un lado y 1,2 m al otro de la linea central de la acera.
+		FRandomStream LaneRng(static_cast<int32>(GetUniqueID() * 7919u + 13u));
+		LaneOffset = 0.f; // las rutas ya van libres por la manzana (FindFreePath); sin franja fija
+		(void)LaneRng;
+	}
 
 	CrossAxisToWork = InCrossAxis;
 	CrossAxisToHome.Reset();
@@ -517,8 +528,13 @@ void ACityPerson::BeginTrip(EPlace Dest)
 	if (bCarTrip)
 	{
 		DriveDestDoor = Route.Last();
-		DriveRoute = { Route[0], Traffic->GetCarDoorWorld(CarId) };
-		DriveAxis = { 0 };
+		// Hasta la puerta del conductor: acera junto al coche, delante del coche y junto a la puerta (lado de la calzada).
+		TArray<FVector> Access;
+		float AccessYaw = 0.f;
+		DriveRoute = { Route[0] };
+		if (BuildCarAccessRoute(Access, AccessYaw)) { DriveRoute.Append(Access); }
+		else { DriveRoute.Add(Traffic->GetCarDoorWorld(CarId)); }
+		DriveAxis.Init(0, DriveRoute.Num() - 1);
 		CurrentRoute = &DriveRoute;
 		CurrentAxis = &DriveAxis;
 		DrivePhase = EDrive::WalkToCar;
@@ -565,11 +581,18 @@ void ACityPerson::Arrive()
 {
 	if (DrivePhase == EDrive::WalkToCar)
 	{
-		// Junto al coche: se sube (desaparece) y el trafico lo lleva hasta una plaza cerca del destino.
+		// Junto a la puerta del conductor: se sube con la animacion; al acabar desaparece y el coche arranca.
 		CurrentRoute = nullptr;
 		CurrentAxis = nullptr;
 		bRunning = false;
 		GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
+		TArray<FVector> Access;
+		float AccessYaw = 0.f;
+		if (CarGetInAnim && BuildCarAccessRoute(Access, AccessYaw))
+		{
+			StartCarAnim(true, Access.Last(), AccessYaw);
+			return;
+		}
 		bInside = true;
 		SetActorHiddenInGame(true);
 		SetActorEnableCollision(false);
@@ -628,6 +651,17 @@ void ACityPerson::Tick(float DeltaTime)
 
 	AnimateWalk();
 
+	if (DrivePhase == EDrive::GettingIn || DrivePhase == EDrive::GettingOut)
+	{
+		UpdateCarAnim(DeltaTime);
+		return;
+	}
+	if (DrivePhase == EDrive::Driving)
+	{
+		UpdateDriveSeat(); // va sentado en el coche hasta que aparca (OnCarParked)
+		return;
+	}
+
 	if (!Home || !Work || !Clock)
 	{
 		return;
@@ -673,10 +707,25 @@ void ACityPerson::Tick(float DeltaTime)
 	}
 
 	const FVector Goal = (*CurrentRoute)[WaypointIndex];
-	FVector ToGoal = Goal - GetActorLocation();
+	const bool bLast = (WaypointIndex == CurrentRoute->Num() - 1);
+
+	// Cada persona va por su propia franja de la acera (no todas por el mismo hilo junto al bordillo): el punto al que
+	// apunta se desplaza LaneOffset a la derecha del tramo. No en el primer/ultimo tramo (puertas) ni yendo al coche.
+	const int32 SegIdx = WaypointIndex - 1;
+	const bool bHasPrev = CurrentRoute->IsValidIndex(SegIdx);
+	const bool bCrossSeg = CurrentAxis && CurrentAxis->IsValidIndex(SegIdx) && (*CurrentAxis)[SegIdx] != 0;
+	const bool bLaneSeg = bHasPrev && SegIdx >= 1 && !bLast && !bCrossSeg && DrivePhase == EDrive::None;
+	FVector SegRight = FVector::ZeroVector;
+	if (bHasPrev)
+	{
+		FVector SegDir = Goal - (*CurrentRoute)[SegIdx];
+		SegDir.Z = 0.f;
+		SegRight = FVector::CrossProduct(FVector::UpVector, SegDir.GetSafeNormal());
+	}
+	const FVector Aim = bLaneSeg ? Goal + SegRight * LaneOffset : Goal;
+	FVector ToGoal = Aim - GetActorLocation();
 	ToGoal.Z = 0.f;
 
-	const bool bLast = (WaypointIndex == CurrentRoute->Num() - 1);
 	if (ToGoal.SizeSquared() < FMath::Square(bLast ? WaypointRadius * 0.7f : WaypointRadius))
 	{
 		++WaypointIndex;
@@ -698,7 +747,7 @@ void ACityPerson::Tick(float DeltaTime)
 	if (!bCrossCommitted && CurrentAxis && CurrentAxis->IsValidIndex(Seg) && (*CurrentAxis)[Seg] != 0)
 	{
 		const float CrossSeconds = FVector::Dist2D((*CurrentRoute)[Seg], Goal) / FMath::Max(GetCharacterMovement()->MaxWalkSpeed, 1.f);
-		if (!Crossings || Crossings->CanCross((*CurrentAxis)[Seg], CrossSeconds))
+		if (!Crossings || Crossings->CanCross((*CurrentAxis)[Seg], CrossSeconds, (*CurrentRoute)[Seg]))
 		{
 			bCrossCommitted = true;
 		}
@@ -713,7 +762,20 @@ void ACityPerson::Tick(float DeltaTime)
 		}
 	}
 
-	AddMovementInput(AvoidPeople(ToGoal.GetSafeNormal(), Goal), 1.0f);
+	FVector Move = AvoidPeople(ToGoal.GetSafeNormal(), Goal);
+	if (bHasPrev && !SegRight.IsNearlyZero())
+	{
+		// Al apartarse para no chocar con alguien no se sale de su franja: nunca hacia la calzada ni fuera de la cebra.
+		const float Off = FVector::DotProduct(GetActorLocation() - (*CurrentRoute)[SegIdx], SegRight);
+		const float MaxOff = bCrossSeg ? 90.f : 130.f;
+		const float Side = FVector::DotProduct(Move, SegRight);
+		if (FMath::Abs(Off) > MaxOff && Side * Off > 0.f)
+		{
+			const FVector Kept = Move - SegRight * Side;
+			Move = Kept.IsNearlyZero() ? ToGoal.GetSafeNormal() : Kept.GetSafeNormal();
+		}
+	}
+	AddMovementInput(Move, 1.0f);
 
 	// Atasco: si casi no avanza, salta al siguiente punto de la ruta para no quedarse bloqueado.
 	StuckTimer += DeltaTime;
@@ -732,6 +794,7 @@ void ACityPerson::SetCar(ACityTraffic* InTraffic, int32 InCarId)
 {
 	Traffic = InTraffic;
 	CarId = InTraffic ? InCarId : -1;
+	if (InTraffic) { AddTickPrerequisiteActor(InTraffic); } // el coche se mueve antes y el conductor va sentado en su sitio
 	DrivePhase = EDrive::None;
 }
 
@@ -739,6 +802,17 @@ void ACityPerson::OnCarParked(const FVector& DoorWorld)
 {
 	if (DrivePhase != EDrive::Driving)
 	{
+		return;
+	}
+	// Se baja por la puerta del conductor (la animacion de subir, al reves) y luego va andando hasta la puerta del edificio.
+	TArray<FVector> Access;
+	float AccessYaw = 0.f;
+	if (CarGetInAnim && BuildCarAccessRoute(Access, AccessYaw))
+	{
+		DriveRoute = { Access[2], Access[1], Access[0], DriveDestDoor };
+		SetActorHiddenInGame(false);
+		bInside = false;
+		StartCarAnim(false, Access.Last(), AccessYaw);
 		return;
 	}
 	DrivePhase = EDrive::WalkFromCar;
@@ -755,4 +829,160 @@ void ACityPerson::OnCarParked(const FVector& DoorWorld)
 	StuckTimer = 0.f;
 	LastPos = GetActorLocation();
 	UpdateRunning();
+}
+
+bool ACityPerson::BuildCarAccessRoute(TArray<FVector>& OutPath, float& OutYaw) const
+{
+	return Traffic.IsValid() && Traffic->GetCarAccess(CarId, OutPath, OutYaw) && OutPath.Num() == 3;
+}
+
+void ACityPerson::StartCarAnim(bool bGetIn, const FVector& DoorWorld, float Yaw)
+{
+	// De pie junto a la puerta, mirando al morro: la animacion lleva al personaje hasta el asiento (o, al reves, del asiento a aqui).
+	DrivePhase = bGetIn ? EDrive::GettingIn : EDrive::GettingOut;
+	GetCharacterMovement()->StopMovementImmediately();
+	GetCharacterMovement()->SetMovementMode(MOVE_None);
+	SetActorEnableCollision(false);
+	AnimState = -1;
+	CarAlignTo = DoorWorld + FVector(0.f, 0.f, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	CarAlignToYaw = Yaw;
+	CarSeatDrop = ComputeSeatDrop();
+
+	if (bGetIn)
+	{
+		// Primero se coloca: da los ultimos pasos hasta la puerta y se gira hacia el coche sin saltos.
+		CarAlignFrom = GetActorLocation();
+		CarAlignFromYaw = GetActorRotation().Yaw;
+		const float Dist = FVector::Dist2D(CarAlignFrom, CarAlignTo);
+		const float Turn = FMath::Abs(FMath::FindDeltaAngleDegrees(CarAlignFromYaw, CarAlignToYaw));
+		CarAlignDuration = FMath::Clamp(Dist / 140.f + Turn / 260.f, 0.25f, 1.4f);
+		CarAlignTime = 0.f;
+		bCarAligning = true;
+		if (USkeletalMeshComponent* Sk = GetMesh())
+		{
+			UAnimSequence* Step = (Dist > 25.f && WalkAnim) ? WalkAnim.Get() : (IdleAnim ? IdleAnim.Get() : WalkAnim.Get());
+			if (Step)
+			{
+				Sk->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+				Sk->PlayAnimation(Step, true);
+				Sk->SetPlayRate(Step == WalkAnim ? FMath::Clamp(Dist / CarAlignDuration / FMath::Max(WalkAnimSpeed, 1.f), 0.4f, 1.2f) : 1.f);
+			}
+		}
+		return;
+	}
+	PlayCarClip(false);
+}
+
+void ACityPerson::PlayCarClip(bool bGetIn)
+{
+	bCarAligning = false;
+	bCarClipForward = bGetIn;
+	SetActorLocation(CarAlignTo - FVector(0.f, 0.f, bGetIn ? 0.f : CarSeatDrop));
+	SetActorRotation(FRotator(0.f, CarAlignToYaw, 0.f));
+	CarAnimTimer = CarGetInAnim->GetPlayLength();
+	if (USkeletalMeshComponent* Sk = GetMesh())
+	{
+		Sk->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+		Sk->PlayAnimation(CarGetInAnim.Get(), false);
+		if (!bGetIn)
+		{
+			Sk->SetPosition(CarAnimTimer, false);
+			Sk->SetPlayRate(-1.f);
+		}
+		else
+		{
+			Sk->SetPlayRate(1.f);
+		}
+	}
+}
+
+void ACityPerson::UpdateCarAnim(float DeltaTime)
+{
+	if (bCarAligning)
+	{
+		CarAlignTime += DeltaTime;
+		const float A = FMath::Clamp(CarAlignTime / FMath::Max(CarAlignDuration, 0.01f), 0.f, 1.f);
+		const float E = A * A * (3.f - 2.f * A); // arranca y llega suave
+		SetActorLocation(FMath::Lerp(CarAlignFrom, CarAlignTo, E));
+		SetActorRotation(FRotator(0.f, CarAlignFromYaw + FMath::FindDeltaAngleDegrees(CarAlignFromYaw, CarAlignToYaw) * E, 0.f));
+		if (A >= 1.f) { PlayCarClip(true); }
+		return;
+	}
+	CarAnimTimer -= DeltaTime;
+	{
+		// La animacion sube al personaje 68 cm (es de un vehiculo alto): se le va bajando a la vez que se sube,
+		// para que acabe con la cadera en el asiento y la cabeza dentro del coche.
+		const float Len = FMath::Max(CarGetInAnim->GetPlayLength(), 0.01f);
+		const float ClipPos = bCarClipForward ? Len - FMath::Max(CarAnimTimer, 0.f) : FMath::Max(CarAnimTimer, 0.f);
+		const float F = FMath::SmoothStep(0.25f, 0.62f, ClipPos / Len);
+		SetActorLocation(CarAlignTo - FVector(0.f, 0.f, CarSeatDrop * F));
+	}
+	if (CarAnimTimer > 0.f)
+	{
+		return;
+	}
+
+	if (DrivePhase == EDrive::GettingIn)
+	{
+		// Ya sentado: se queda en el asiento (ultima postura de la animacion) y el coche arranca hacia una plaza junto al destino.
+		bInside = true;
+		if (Traffic.IsValid() && Traffic->StartDrive(CarId, DriveDestDoor, this))
+		{
+			DrivePhase = EDrive::Driving;
+			if (USkeletalMeshComponent* Sk = GetMesh())
+			{
+				Sk->SetPosition(CarGetInAnim->GetPlayLength(), false);
+				Sk->SetPlayRate(0.f);
+			}
+			UpdateDriveSeat();
+			return;
+		}
+		// No hay plaza libre: se baja y va andando como siempre.
+		if (USkeletalMeshComponent* Sk = GetMesh()) { Sk->SetPlayRate(1.f); }
+		GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+		SetActorHiddenInGame(true);
+		DrivePhase = EDrive::None;
+		bSkipCarOnce = true;
+		const EPlace Dest = Target;
+		Target = LastPlace;
+		BeginTrip(Dest);
+		return;
+	}
+	if (USkeletalMeshComponent* Sk = GetMesh()) { Sk->SetPlayRate(1.f); }
+	GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+	SetActorLocation(CarAlignTo);
+
+	// Ya fuera del coche: va andando hasta la puerta del edificio.
+	DrivePhase = EDrive::WalkFromCar;
+	DriveAxis.Init(0, DriveRoute.Num() - 1);
+	CurrentRoute = &DriveRoute;
+	CurrentAxis = &DriveAxis;
+	SetActorEnableCollision(true);
+	bCrossCommitted = true;
+	WaypointIndex = 1;
+	StuckTimer = 0.f;
+	LastPos = GetActorLocation();
+	UpdateRunning();
+}
+
+float ACityPerson::ComputeSeatDrop() const
+{
+	FVector Ground;
+	float Yaw = 0.f, SeatH = 55.f;
+	if (Traffic.IsValid()) { Traffic->GetCarSeat(CarId, Ground, Yaw, SeatH); }
+	return FMath::Max(CarAnimSeatHeight - SeatH, 0.f);
+}
+
+void ACityPerson::UpdateDriveSeat()
+{
+	FVector Ground;
+	float Yaw = 0.f, SeatH = 55.f;
+	if (!CarGetInAnim || !Traffic.IsValid() || !Traffic->GetCarSeat(CarId, Ground, Yaw, SeatH)) { return; }
+	// Mismo sitio relativo al coche en el que acaba la animacion de subir: la postura final lo deja en el asiento del conductor.
+	const FRotator Rot(0.f, Yaw, 0.f);
+	const float Drop = FMath::Max(CarAnimSeatHeight - SeatH, 0.f);
+	const FVector Loc = Ground + Rot.RotateVector(CarAnimStartOffset)
+		+ FVector(0.f, 0.f, GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - Drop);
+	SetActorLocationAndRotation(Loc, Rot);
+	SetActorHiddenInGame(false);
 }
